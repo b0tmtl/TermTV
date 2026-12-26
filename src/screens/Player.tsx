@@ -25,7 +25,7 @@ export function PlayerScreen() {
   // Not the time: it changes several times a second, and only the seek bar shows it (VodBar).
   const st = useStore(player, (s) => ({
     target: s.target, status: s.status, subtitle: s.subtitle, error: s.error, audio: s.audio, text: s.text, audioIndex: s.audioIndex,
-    textIndex: s.textIndex, reconnecting: s.reconnecting, serverNote: s.serverNote, speed: s.speed, engine: s.engine,
+    textIndex: s.textIndex, reconnecting: s.reconnecting, serverNote: s.serverNote, speed: s.speed, aspect: s.aspect, engine: s.engine,
   }));
   // Once the video plays, repaint the overlay once: TVs can leave stale pieces of what was drawn
   // over the video plane (the loading indicator) on screen.
@@ -45,12 +45,12 @@ export function PlayerScreen() {
   const [controls, setControls] = useState(true);
   const [panel, setPanel] = useState(false);
   const [digits, setDigits] = useState('');
-  const [aspect, setAspectState] = useState<'fit' | 'fill' | 'stretch'>('fit');
   const hideTimer = useRef<ReturnType<typeof setTimeout>>();
   const digitTimer = useRef<ReturnType<typeof setTimeout>>();
   const [, tick] = useState(0);
 
   const target = st.target;
+  const aspect = st.aspect;
   const live = target && target.kind === 'live';
 
   useEffect(() => {
@@ -102,6 +102,7 @@ export function PlayerScreen() {
     const n = Number(num);
     const idx = list.findIndex((c, i) => (c.number || i + 1) === n);
     if (idx >= 0) openChannel(list[idx]);
+    else toast(t('player.noChannel', { n }));
   };
 
   const openChannel = async (ch: Channel) => {
@@ -135,7 +136,6 @@ export function PlayerScreen() {
 
   const cycleAspect = () => {
     const next = aspect === 'fit' ? 'fill' : aspect === 'fill' ? 'stretch' : 'fit';
-    setAspectState(next);
     setAspect(next);
   };
 
@@ -146,6 +146,13 @@ export function PlayerScreen() {
         return true;
       }
       return false;
+    }
+    // A channel number being typed: OK confirms it, Back cancels it.
+    if (digits && (k.key === 'enter' || k.key === 'back')) {
+      clearTimeout(digitTimer.current);
+      setDigits('');
+      if (k.key === 'enter') zapToNumber(digits);
+      return true;
     }
     switch (k.key) {
       case 'back':

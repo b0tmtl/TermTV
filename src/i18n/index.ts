@@ -90,9 +90,13 @@ export function formatLongDate(ms: number): string {
   }
 }
 
+/** Creating a formatter is slow on TVs and the guide shows dates on every key press: keep it. */
+let dateFormat: { lang: string; format: Intl.DateTimeFormat } | null = null;
+
 export function formatDate(ms: number): string {
   try {
-    return new Date(ms).toLocaleDateString(lang, { weekday: 'short', month: 'short', day: 'numeric' });
+    if (!dateFormat || dateFormat.lang !== lang) dateFormat = { lang, format: new Intl.DateTimeFormat(lang, { weekday: 'short', month: 'short', day: 'numeric' }) };
+    return dateFormat.format.format(new Date(ms));
   } catch {
     return new Date(ms).toDateString();
   }

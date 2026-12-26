@@ -24,7 +24,7 @@ const handlers = new WeakMap<Element, FocusHandlers>();
 let current: HTMLElement | null = null;
 /** data-fid of the focused element, to find it again if a re-render replaces the node. */
 let currentFid: string | null = null;
-const layers: Array<{ root: HTMLElement; restore: HTMLElement | null }> = [];
+const layers: Array<{ root: HTMLElement; restore: HTMLElement | null; fid: string | null }> = [];
 const memory = new WeakMap<Element, HTMLElement>();
 let globalHandler: ((k: KeyInfo) => boolean) | null = null;
 const listeners = new Set<(el: HTMLElement | null) => void>();
@@ -153,7 +153,12 @@ export function wasRestored(): boolean {
 /** Focuses the current cell of a VGrid, wherever it is scrolled. */
 export function focusGrid(id: string): boolean {
   const grid = layerRoot().querySelector(`[data-grid="${cssEscape(id)}"]`);
-  return !!grid && focusById(id + ':' + grid.getAttribute('data-grid-index'));
+  if (!grid) return false;
+  if (focusById(id + ':' + grid.getAttribute('data-grid-index'), grid)) return true;
+  // The last item was just removed: the one that is last now.
+  const cells = grid.querySelectorAll('[data-focus]');
+  if (cells.length) focus(cells[cells.length - 1] as HTMLElement);
+  return cells.length > 0;
 }
 
 export function focusFirst(root: ParentNode = layerRoot()): boolean {
@@ -173,7 +178,8 @@ export function focusInto(container: HTMLElement): boolean {
 }
 
 export function pushLayer(root: HTMLElement): void {
-  layers.push({ root, restore: focused() });
+  const el = focused();
+  layers.push({ root, restore: el, fid: el && el.getAttribute('data-fid') });
   if (!focusFirst(root)) {
     current && current.removeAttribute('data-focused');
     current = null;
@@ -184,8 +190,17 @@ export function popLayer(root: HTMLElement): void {
   const i = layers.findIndex((l) => l.root === root);
   if (i < 0) return;
   const [l] = layers.splice(i, 1);
+  // What the dialog did may already have moved the focus on the page (a list sorted again).
+  const now = focused();
+  if (now && !root.contains(now) && layerRoot().contains(now)) return;
   if (l.restore && document.body.contains(l.restore)) focus(l.restore);
-  else focusFirst();
+  else if (!(l.fid && (focusById(l.fid) || focusGrid(l.fid.slice(0, l.fid.lastIndexOf(':')))))) focusAny();
+}
+
+/** Something to focus when nothing has it: on the page rather than in the sidebar. */
+function focusAny(root: HTMLElement = layerRoot()): boolean {
+  const screen = root.querySelector('.screen');
+  return (!!screen && focusFirst(screen)) || focusFirst(root);
 }
 
 export function layerRoot(): HTMLElement {
@@ -221,7 +236,7 @@ export function dispatchKey(k: KeyInfo): boolean {
   const root = layerRoot();
   if (el && !root.contains(el)) el = null;
   if (!el) {
-    if (focusFirst(root) && isArrow(k)) return true;
+    if (focusAny(root) && isArrow(k)) return true;
     el = focused();
   }
   // 1. Handlers, from the focused element up to the layer root.

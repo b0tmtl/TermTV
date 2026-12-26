@@ -3,7 +3,7 @@
 // leaving its edges hands the key back to spatial navigation.
 
 import type { ComponentChildren } from 'preact';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { focus, focused, registerHandlers, restoreDone, restoreTarget } from '@/navigation/focus';
 import type { KeyInfo } from '@/platform/tv';
 
@@ -50,6 +50,9 @@ export function VGrid<T>(p: VGridProps<T>) {
   const root = useRef<HTMLDivElement | null>(null);
 
   const totalRows = Math.ceil(items.length / columns);
+  // Read before this render changes the page: removing the focused item must not lose the focus.
+  const focusedNow = focused();
+  const hadFocus = !!focusedNow && !!root.current && root.current.contains(focusedNow);
 
   const moveTo = (next: number) => {
     next = Math.max(0, Math.min(items.length - 1, next));
@@ -66,7 +69,8 @@ export function VGrid<T>(p: VGridProps<T>) {
   };
 
   useLayoutEffect(() => {
-    if (!pendingFocus.current) return;
+    if (hadFocus && !focused()) pendingFocus.current = true;
+    if (!pendingFocus.current || index > items.length - 1) return;
     pendingFocus.current = false;
     const el = root.current && (root.current.querySelector(`[data-fid="${p.id}:${index}"]`) as HTMLElement | null);
     if (el) focus(el, { scroll: false });
@@ -79,10 +83,12 @@ export function VGrid<T>(p: VGridProps<T>) {
   }, []);
 
   // Items changed (another category): keep the index in range.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (index > items.length - 1) {
-      setIndex(Math.max(0, items.length - 1));
-      setTop(0);
+      const last = Math.max(0, items.length - 1);
+      setIndex(last);
+      setTop((t) => clampTop(t, visibleRows, items.length, columns));
+      if (p.onIndex && items.length) p.onIndex(last);
     }
   }, [items]);
 

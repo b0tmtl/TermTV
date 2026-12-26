@@ -18,6 +18,8 @@ export type PlaybackTarget =
   | { kind: 'movie'; movie: Movie }
   | { kind: 'episode'; series: Series; episode: Episode; episodes: Episode[] };
 
+export type Aspect = 'fit' | 'fill' | 'stretch';
+
 export interface PlayerState {
   target: PlaybackTarget | null;
   status: PlayerStatus;
@@ -38,6 +40,8 @@ export interface PlayerState {
   scrub: number | null;
   /** Playback speed (1 = normal). */
   speed: number;
+  /** Picture size; kept from one video to the next, like the engine does. */
+  aspect: Aspect;
   engine: string;
 }
 
@@ -57,6 +61,7 @@ export const player = createStore<PlayerState>({
   serverNote: null,
   scrub: null,
   speed: 1,
+  aspect: 'fit',
   engine: '',
 });
 
@@ -70,11 +75,21 @@ let resumeTimer: ReturnType<typeof setInterval> | undefined;
 let triedAltFormat = false;
 /** True once the video has advanced in this session (see saveProgress). */
 let playedThisSession = false;
-let startedAt = 0;
+/** Where the current load starts from (0 = the beginning), and when it was started. */
+let loadStart = 0;
+let loadedAt = 0;
+/** True once the video has advanced since the last load. */
+let playedSinceLoad = false;
+/** The engine starts every load at 1x: apply the chosen speed again once it plays. */
+let speedToApply = false;
+/** Early ends (dropped connections) without real progress in between, and where the last one was. */
+let drops = 0;
+let dropAt = 0;
+/** Left the app while a movie was loading: where to load it from on return. */
+let reloadFrom: number | null = null;
 /** The user chose a track by hand: stop applying the preferred language. */
 let pickedAudio = false;
 let pickedText = false;
-let playStartedAt = 0;
 /** Backup server URLs tried since the stream last played. */
 let serversTried = 0;
 /** Counts stream loads; errors are handled once per load. */
@@ -103,8 +118,14 @@ function clearPending() {
 const events = {
   status(s: PlayerStatus) {
     if (zapTarget) return;
+    // The clock didn't move while paused: that is not a stall.
+    if (s === 'buffering' && player.get().status === 'paused') lastProgressAt = Date.now();
     player.set({ status: s });
     if (s === 'playing') {
+      if (speedToApply && engine) {
+        speedToApply = false;
+        player.set({ speed: engine.setSpeed(player.get().speed) });
+      }
       lastProgressAt = Date.now();
       serversTried = 0;
       player.set({ reconnecting: 0, error: '', serverNote: null });
@@ -113,7 +134,7 @@ const events = {
   },
   time(t: number) {
     if (zapTarget) return;
-    if (t > 0 && lastTime >= 0 && t > lastTime) playedThisSession = true;
+    if (t > 0 && lastTime >= 0 && t > lastTime) playedThisSession = playedSinceLoad = true;
     if (Math.abs(t - lastTime) > 0.2) {
       lastTime = t;
       lastProgressAt = Date.now();
@@ -143,6 +164,7 @@ function getEngine(): PlayerEngine {
   if (engine) engine.destroy();
   engine = want === 'native' ? new AvPlayEngine(events) : want === 'exo' ? new ExoEngine(events) : new Html5Engine(events);
   engineKind = want;
+  if (player.get().aspect !== 'fit') engine.setAspect(player.get().aspect);
   player.set({ engine: engine.name });
   return engine;
 }
@@ -186,8 +208,9 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
   playedThisSession = false;
   pickedAudio = false;
   pickedText = false;
-  startedAt = opts.startAt || 0;
-  playStartedAt = Date.now();
+  drops = 0;
+  dropAt = 0;
+  reloadFrom = null;
   clearTimeout(scrubTimer);
   const e = getEngine();
   player.set({
@@ -209,6 +232,15 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
   await load(opts.startAt);
 }
 
+/** Where to continue a movie or episode after loading it again. */
+function position(): number | undefined {
+  const st = player.get();
+  if (!st.target || st.target.kind === 'live') return undefined;
+  // The jump to the starting point hasn't happened: the time shown is not where the user was.
+  if (loadStart && st.time < loadStart - 30 && (!playedSinceLoad || Date.now() - loadedAt < 20000)) return loadStart;
+  return st.time > 5 ? st.time : undefined;
+}
+
 async function load(startAt?: number) {
   const st = player.get();
   if (!st.target || !engine) return;
@@ -216,6 +248,10 @@ async function load(startAt?: number) {
   loadGen++;
   lastProgressAt = Date.now();
   lastTime = -1;
+  loadStart = startAt || 0;
+  loadedAt = Date.now();
+  playedSinceLoad = false;
+  speedToApply = st.speed !== 1;
   try {
     const bufferSeconds = BUFFER_SECONDS[user.get().data.settings.buffer || 'auto'] || 0;
     await engine.load(playableUrl(currentUrl), { live: st.target.kind === 'live', startAt, bufferSeconds });
@@ -240,7 +276,7 @@ function tryNextServer(st: PlayerState): boolean {
   triedAltFormat = false;
   currentUrl = urlFor(st.target);
   player.set({ status: 'buffering', serverNote: { n: sw.n, total: sw.total } });
-  load(st.target.kind !== 'live' && st.time > 5 ? st.time : undefined);
+  load(position());
   return true;
 }
 
@@ -275,7 +311,7 @@ function reconnect() {
   player.set({ reconnecting: n, status: 'buffering' });
   clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(() => {
-    if (player.get().target === st.target) load(st.target && st.target.kind !== 'live' ? player.get().time : undefined);
+    if (player.get().target === st.target) load(position());
   }, Math.min(8000, 1000 * n));
 }
 
@@ -289,7 +325,7 @@ function giveUp(message: string) {
 function startTimers() {
   clearInterval(watchdog);
   clearInterval(resumeTimer);
-  // Auto-reconnect: a live stream that stops moving for 15s is reloaded.
+  // Auto-reconnect: a stream that stops moving is reloaded (live after 15 s, movies after 45 s).
   watchdog = setInterval(() => {
     const st = player.get();
     if (!st.target || zapTarget || document.hidden) return;
@@ -300,7 +336,7 @@ function startTimers() {
       lastProgressAt = Date.now();
       onError('TIMEOUT');
       if (player.get().status === 'error') giveUp('TIMEOUT');
-    } else if (live && (st.status === 'playing' || st.status === 'buffering') && waited > 15000) {
+    } else if ((st.status === 'playing' || st.status === 'buffering') && waited > (live ? 15000 : 45000)) {
       lastProgressAt = Date.now();
       if (st.reconnecting < 10) reconnect();
       else giveUp('TIMEOUT');
@@ -322,13 +358,27 @@ function saveProgress() {
   const pos = engine.time();
   if (!key || !(dur > 0) || !(pos >= 0)) return;
   // Still before the position we started from: the jump to it hasn't happened yet.
-  if (startedAt > 30 && pos < startedAt - 30 && Date.now() - playStartedAt < 60000) return;
+  if (loadStart > 30 && pos < loadStart - 30 && Date.now() - loadedAt < 60000) return;
   saveResume(key, pos, dur);
+}
+
+/**
+ * A connection that drops can look like the end of the file. Far from the end, load again from
+ * there; three times without getting further means the file really stops there.
+ */
+function droppedEarly(st: PlayerState): boolean {
+  if (!st.target || st.target.kind === 'live' || !playedThisSession) return false;
+  const dur = engine ? engine.duration() : 0;
+  if (!(dur > 0) || st.time > dur * 0.9 || dur - st.time < 30) return false;
+  drops = st.time > dropAt + 30 ? 1 : drops + 1;
+  dropAt = st.time;
+  return drops <= 3;
 }
 
 function onEnded() {
   const st = player.get();
   saveProgress();
+  if (droppedEarly(st)) return reconnect();
   if (st.target && st.target.kind === 'episode' && user.get().data.settings.autoplayNext) {
     if (nextEpisode()) return;
   }
@@ -375,6 +425,7 @@ export function setSpeed(rate: number): number {
 
 export function togglePause(): void {
   if (!engine) return;
+  lastProgressAt = Date.now();
   if (player.get().status === 'paused') engine.play();
   else engine.pause();
 }
@@ -440,19 +491,24 @@ export function cancelScrub(): boolean {
 export function seekBy(seconds: number): void {
   if (!engine || !player.get().target || player.get().target!.kind === 'live') return;
   const t = Math.max(0, Math.min(engine.duration() - 2, engine.time() + seconds));
+  loadStart = 0;
+  lastProgressAt = Date.now();
   engine.seek(t);
   player.set({ time: t });
 }
 
 export function seekTo(seconds: number): void {
   if (!engine) return;
+  // From here on the user's choice counts, not where the video was started.
+  loadStart = 0;
+  lastProgressAt = Date.now();
   engine.seek(seconds);
   player.set({ time: seconds });
 }
 
 export function retry(): void {
   player.set({ reconnecting: 0, error: '' });
-  load(player.get().time || undefined);
+  load(position());
 }
 
 export function nextEpisode(dir = 1): boolean {
@@ -514,7 +570,8 @@ export function selectText(index: number): void {
   player.set({ textIndex: index });
 }
 
-export function setAspect(mode: 'fit' | 'fill' | 'stretch'): void {
+export function setAspect(mode: Aspect): void {
+  player.set({ aspect: mode });
   if (engine) engine.setAspect(mode);
 }
 
@@ -527,7 +584,16 @@ document.addEventListener('visibilitychange', () => {
     clearTimeout(reconnectTimer);
     clearTimeout(zapTimer);
     if (player.get().target!.kind === 'live') engine.stop();
-    else engine.pause();
+    else if (['playing', 'paused', 'error'].indexOf(player.get().status) >= 0) engine.pause();
+    else {
+      // Still loading: pausing does nothing yet, and it would start playing in the background.
+      reloadFrom = position() || 0;
+      engine.stop();
+    }
+  } else if (reloadFrom !== null) {
+    const from = reloadFrom;
+    reloadFrom = null;
+    load(from || undefined);
   } else if (player.get().target!.kind === 'live') {
     if (zapTarget) openZapped();
     else load();

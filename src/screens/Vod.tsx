@@ -3,7 +3,7 @@ import { Glyph } from '@/ui/Glyph';
 import { moveCategory, setHidden, sortCategoryViews, type CategoryView, type ItemSort } from '@/core/categories';
 import type { Item } from '@/core/models';
 import { t } from '@/i18n';
-import { focusById, focusGrid, focusable } from '@/navigation/focus';
+import { focusById, focusGrid, focusable, setRestore } from '@/navigation/focus';
 import { navigate, updateRoute } from '@/navigation/router';
 import { allBrowseItems, allViews, browseViews, countInView, invalidateItemCache, isFavoriteCategory, isViewLocked, itemByKey, itemsInView, libraryState, recentlyAdded } from '@/state/library';
 import { useStore } from '@/state/store';
@@ -126,6 +126,7 @@ export function VodScreen({ kind, categoryId }: { kind: 'movie' | 'series'; cate
         checked: cur === m,
         onSelect: () => {
           invalidateItemCache();
+          if (m !== cur) setRestore({ fid: 'vg:0' }); // the new order, from its start
           updateCategoryPrefs(kind, (p) => ({ ...p, itemSort: m }));
         },
       })),

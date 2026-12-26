@@ -296,6 +296,7 @@
     "howToLock": "Lock a category with the blue button in Manage categories"
   },
   "player": {
+    "noChannel": "No channel {n} in this list",
     "error": "This stream can't be played right now.",
     "retry": "Retry",
     "reconnecting": "Reconnecting… ({n})",

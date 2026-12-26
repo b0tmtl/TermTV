@@ -4,7 +4,7 @@ import { moveCategory, setHidden, sortCategoryViews, type CategoryView, type Ite
 import type { Channel } from '@/core/models';
 import { cleanTitle } from '@/core/normalize';
 import { formatTime, t } from '@/i18n';
-import { focusById, focusGrid, focusable } from '@/navigation/focus';
+import { focusById, focusGrid, focusable, setRestore } from '@/navigation/focus';
 import { navigate, updateRoute } from '@/navigation/router';
 import {
   allBrowseItems, allViews, browseViews, countInView, fetchShortEpg, invalidateItemCache, isViewLocked, itemByKey, itemsInView, libraryState, nowNext, isFavoriteCategory,
@@ -180,6 +180,7 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
         checked: cur === m,
         onSelect: () => {
           invalidateItemCache();
+          if (m !== cur) setRestore({ fid: 'lch:0' }); // the new order, from its start
           updateCategoryPrefs('live', (p) => ({ ...p, itemSort: m }));
         },
       })),
@@ -240,7 +241,7 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
         </div>
         {channels.length ? (
           <VGrid
-            key={cat.id}
+            key={cat.id + '|' + data.categories.live.itemSort}
             id="lch"
             items={channels}
             columns={1}

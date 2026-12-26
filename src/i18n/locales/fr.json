@@ -296,6 +296,7 @@
     "howToLock": "Verrouillez une catégorie avec le bouton bleu dans Gérer les catégories"
   },
   "player": {
+    "noChannel": "Pas de chaîne {n} dans cette liste",
     "error": "Ce flux ne peut pas être lu pour le moment.",
     "retry": "Réessayer",
     "reconnecting": "Reconnexion… ({n})",

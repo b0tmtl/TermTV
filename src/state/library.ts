@@ -4,7 +4,7 @@
 // the store only carries status and version counters that components subscribe to.
 
 import {
-  anyIdMatches, buildCategoryViews, dropHiddenCategories, idMatches, isHidden, markKnown, newestItems, sortItems, visibleCategories, type CategoryView, type ItemSort,
+  anyIdMatches, buildCategoryViews, dropHiddenCategories, idMatches, isHidden, markKnown, newestItems, sortItems, topItems, visibleCategories, type CategoryView, type ItemSort,
 } from '@/core/categories';
 import type { Category, Channel, Episode, Item, MediaKind, Movie, Programme, Series, SeriesDetails, MovieDetails, Source } from '@/core/models';
 import { ALL_KINDS, DocKind, type SearchResult } from '@/core/search/engine';
@@ -553,7 +553,6 @@ function computeSuggestions(limit: number): Item[] {
     const it = byKey.get(h.key);
     if (it && it.kind !== 'live') weight.set(it.categoryKey, (weight.get(it.categoryKey) || 0) + 1);
   }
-  const pool: Item[] = [];
   const cats = Array.from(weight.keys());
   const candidates: Item[] = [];
   if (cats.length) {
@@ -564,13 +563,10 @@ function computeSuggestions(limit: number): Item[] {
   } else {
     for (const list of [movies, series] as Item[][]) for (const i of list) if (((i as Movie).rating || 0) >= 7) candidates.push(i);
   }
-  for (const it of candidates) {
-    if (watched.has(it.key) || isItemLocked(it) || hiddenItem(it)) continue;
-    pool.push(it);
-  }
+  const recent = Date.now() - 60 * 86400000;
   const score = (i: Item) =>
-    (weight.get(i.categoryKey) || 0) * 2 + ((i as Movie).rating || 0) + ((i.added || 0) > Date.now() - 60 * 86400000 ? 3 : 0);
-  const picked = pool.sort((a, b) => score(b) - score(a)).slice(0, limit);
+    (weight.get(i.categoryKey) || 0) * 2 + ((i as Movie).rating || 0) + ((i.added || 0) > recent ? 3 : 0);
+  const picked = topItems(candidates, limit, score, (i) => !watched.has(i.key) && !isItemLocked(i) && !hiddenItem(i));
   if (picked.length) return picked;
   // No history and no ratings (typical for M3U playlists): a mix of the first titles of each category.
   const mix: Item[] = [];

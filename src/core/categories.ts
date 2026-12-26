@@ -332,21 +332,28 @@ function byName<T extends Item>(items: T[], dir: 1 | -1): T[] {
     .map((x) => x.i);
 }
 
-/** The `n` most recently added items that pass `keep`, newest first, without sorting them all. */
+/** The `n` most recently added items that pass `keep`, newest first. */
 export function newestItems<T extends Item>(items: T[], n: number, keep: (i: T) => boolean): T[] {
-  const newestFirst = (a: { i: T; at: number }, b: { i: T; at: number }) => (b.i.added || 0) - (a.i.added || 0) || a.at - b.at;
-  let best: Array<{ i: T; at: number }> = [];
+  return topItems(items, n, (i) => i.added || 0, keep);
+}
+
+/** The `n` items with the highest score above 0 that pass `keep`, without sorting them all. */
+export function topItems<T>(items: T[], n: number, score: (i: T) => number, keep: (i: T) => boolean): T[] {
+  interface Hit { i: T; at: number; s: number }
+  const bestFirst = (a: Hit, b: Hit) => b.s - a.s || a.at - b.at;
+  let best: Hit[] = [];
   let floor = 0;
   for (let at = 0; at < items.length; at++) {
     const i = items[at];
-    if (!i.added || i.added <= floor || !keep(i)) continue;
-    best.push({ i, at });
+    const s = score(i);
+    if (!(s > floor) || !keep(i)) continue;
+    best.push({ i, at, s });
     if (best.length >= n * 2) {
-      best = best.sort(newestFirst).slice(0, n);
-      floor = best[n - 1].i.added || 0;
+      best = best.sort(bestFirst).slice(0, n);
+      floor = best[n - 1].s;
     }
   }
-  return best.sort(newestFirst).slice(0, n).map((x) => x.i);
+  return best.sort(bestFirst).slice(0, n).map((x) => x.i);
 }
 
 function num(i: Item): number {
