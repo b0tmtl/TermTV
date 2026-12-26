@@ -45,7 +45,7 @@ export function Keyboard({ value, onChange, onDone, url }: { value: string; onCh
         <span class="k xwide" {...focusable({ onEnter: () => onChange(value + ' ') })}>
           {t('keyboard.space')}
         </span>
-        <span class="k wide" {...focusable({ onEnter: () => onChange(value.slice(0, -1)) })}>
+        <span class="k wide" data-repeat="" {...focusable({ onEnter: () => onChange(value.slice(0, -1)) })}>
           <Glyph n="backspace" />
         </span>
         <span class="k wide" {...focusable({ onEnter: () => onChange('') })}>

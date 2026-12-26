@@ -9,8 +9,8 @@ export type Route =
   | { name: 'addSource'; editId?: string }
   | { name: 'home' }
   | { name: 'live'; categoryId?: string; channelKey?: string }
-  | { name: 'guide' }
-  | { name: 'sports' }
+  | { name: 'guide'; tabId?: string }
+  | { name: 'sports'; tab?: string }
   | { name: 'vod'; kind: 'movie' | 'series'; categoryId?: string }
   | { name: 'details'; key: string }
   | { name: 'search'; scope?: string; q?: string }
@@ -23,6 +23,8 @@ export interface RouteEntry {
   route: Route;
   /** data-fid of the element focused when we left this screen. */
   focus?: string;
+  /** Key of the item that element showed, when it was a list cell. */
+  focusItem?: string;
 }
 
 export const router = createStore<{ stack: RouteEntry[] }>({ stack: [{ route: { name: 'profiles' } }] });
@@ -36,7 +38,7 @@ function rememberFocus(stack: RouteEntry[]): RouteEntry[] {
   const el = focused();
   const fid = el && el.getAttribute('data-fid');
   const top = stack[stack.length - 1];
-  return stack.slice(0, -1).concat([{ ...top, focus: fid || undefined }]);
+  return stack.slice(0, -1).concat([{ ...top, focus: fid || undefined, focusItem: (el && el.getAttribute('data-item')) || undefined }]);
 }
 
 export function navigate(route: Route): void {

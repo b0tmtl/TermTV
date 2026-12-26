@@ -9,7 +9,7 @@ import { exoAvailable, ExoEngine } from '@/platform/player/exoplayer';
 import { Html5Engine } from '@/platform/player/html5';
 import type { PlayerEngine, PlayerStatus, Rect, Track } from '@/platform/player/types';
 import { setScreenSaver } from '@/platform/tv';
-import { episodeUrl, playableUrl, sourceServers, streamUrl, switchServer } from './library';
+import { episodeUrl, isItemLocked, playableUrl, sourceServers, streamUrl, switchServer } from './library';
 import { createStore } from './store';
 import { BUFFER_SECONDS, recordHistory, saveResume, user } from './user';
 
@@ -81,8 +81,28 @@ let serversTried = 0;
 let loadGen = 0;
 let handledGen = -1;
 
+/** Channel up/down waits for the last press; until then the previous channel keeps playing. */
+const ZAP_DELAY = 300;
+let zapTimer: ReturnType<typeof setTimeout> | undefined;
+/** Channel shown but not opened yet. */
+let zapTarget: PlaybackTarget | null = null;
+/** A channel passed while zapping only counts as watched after a few seconds. */
+const ZAP_HISTORY_DELAY = 5000;
+let historyTimer: ReturnType<typeof setTimeout> | undefined;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Cancels everything that would act on the current stream later. */
+function clearPending() {
+  clearTimeout(zapTimer);
+  clearTimeout(historyTimer);
+  clearTimeout(reconnectTimer);
+  zapTarget = null;
+}
+
+// While zapping, events still come from the channel being left: ignore them.
 const events = {
   status(s: PlayerStatus) {
+    if (zapTarget) return;
     player.set({ status: s });
     if (s === 'playing') {
       lastProgressAt = Date.now();
@@ -92,6 +112,7 @@ const events = {
     if (s === 'ended') onEnded();
   },
   time(t: number) {
+    if (zapTarget) return;
     if (t > 0 && lastTime >= 0 && t > lastTime) playedThisSession = true;
     if (Math.abs(t - lastTime) > 0.2) {
       lastTime = t;
@@ -100,13 +121,13 @@ const events = {
     player.set({ time: t, duration: engine ? engine.duration() : 0 });
   },
   subtitle(text: string) {
-    player.set({ subtitle: cleanSubtitle(text) });
+    if (!zapTarget) player.set({ subtitle: cleanSubtitle(text) });
   },
   error(message: string) {
-    onError(message);
+    if (!zapTarget) onError(message);
   },
   tracks() {
-    if (!engine) return;
+    if (!engine || zapTarget) return;
     const audio = engine.audioTracks();
     const text = engine.textTracks();
     player.set({ audio, text, audioIndex: engine.currentAudio(), textIndex: engine.currentText() });
@@ -157,8 +178,9 @@ function resumeKey(target: PlaybackTarget): string | null {
   return null;
 }
 
-export async function play(target: PlaybackTarget, opts: { startAt?: number; windowed?: Rect | null } = {}): Promise<void> {
+export async function play(target: PlaybackTarget, opts: { startAt?: number; windowed?: Rect | null; zapped?: boolean } = {}): Promise<void> {
   saveProgress();
+  clearPending();
   triedAltFormat = false;
   serversTried = 0;
   playedThisSession = false;
@@ -175,7 +197,11 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
   e.setRect(opts.windowed || null);
   windowKey = rectKey(opts.windowed);
   currentUrl = urlFor(target);
-  if (target.kind === 'live') recordHistory({ key: target.channel.key, kind: 'live' });
+  if (target.kind === 'live') {
+    const record = () => recordHistory({ key: target.channel.key, kind: 'live' });
+    if (opts.zapped) historyTimer = setTimeout(record, ZAP_HISTORY_DELAY);
+    else record();
+  }
   else if (target.kind === 'movie') recordHistory({ key: target.movie.key, kind: 'movie' });
   else recordHistory({ key: target.series.key, kind: 'series', episodeKey: target.episode.key });
   setScreenSaver(false);
@@ -186,6 +212,7 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
 async function load(startAt?: number) {
   const st = player.get();
   if (!st.target || !engine) return;
+  clearTimeout(reconnectTimer);
   loadGen++;
   lastProgressAt = Date.now();
   lastTime = -1;
@@ -246,9 +273,17 @@ function reconnect() {
   // A live stream that keeps stalling: its server may be failing, move to a backup URL.
   if (n >= 3 && tryNextServer(st)) return;
   player.set({ reconnecting: n, status: 'buffering' });
-  setTimeout(() => {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
     if (player.get().target === st.target) load(st.target && st.target.kind !== 'live' ? player.get().time : undefined);
   }, Math.min(8000, 1000 * n));
+}
+
+/** Stops trying: closes the stream, so it can't start behind the error message. */
+function giveUp(message: string) {
+  clearTimeout(reconnectTimer);
+  if (engine) engine.stop();
+  player.set({ status: 'error', error: message });
 }
 
 function startTimers() {
@@ -257,10 +292,18 @@ function startTimers() {
   // Auto-reconnect: a live stream that stops moving for 15s is reloaded.
   watchdog = setInterval(() => {
     const st = player.get();
-    if (!st.target || st.target.kind !== 'live') return;
-    if ((st.status === 'playing' || st.status === 'buffering') && Date.now() - lastProgressAt > 15000 && st.reconnecting < 10) {
+    if (!st.target || zapTarget || document.hidden) return;
+    const live = st.target.kind === 'live';
+    const waited = Date.now() - lastProgressAt;
+    if (st.status === 'loading' && waited > (live ? 20000 : 45000)) {
+      // The server never answered: same steps as an error (other format, backup URL, retries).
       lastProgressAt = Date.now();
-      reconnect();
+      onError('TIMEOUT');
+      if (player.get().status === 'error') giveUp('TIMEOUT');
+    } else if (live && (st.status === 'playing' || st.status === 'buffering') && waited > 15000) {
+      lastProgressAt = Date.now();
+      if (st.reconnecting < 10) reconnect();
+      else giveUp('TIMEOUT');
     }
   }, 3000);
   resumeTimer = setInterval(saveProgress, 10000);
@@ -289,11 +332,16 @@ function onEnded() {
   if (st.target && st.target.kind === 'episode' && user.get().data.settings.autoplayNext) {
     if (nextEpisode()) return;
   }
-  if (st.target && st.target.kind === 'live') reconnect();
+  if (!st.target) return;
+  if (st.target.kind === 'live') return reconnect();
+  // Nothing left to play: close, which takes the player screen back to where it was opened.
+  playedThisSession = false; // saved above; some engines report position 0 once ended
+  stop();
 }
 
 export function stop(): void {
   saveProgress();
+  clearPending();
   clearInterval(watchdog);
   clearInterval(resumeTimer);
   if (engine) engine.stop();
@@ -418,16 +466,38 @@ export function nextEpisode(dir = 1): boolean {
   return true;
 }
 
-/** Channel up/down within the list the channel was opened from. */
+/**
+ * Channel up/down within the list the channel was opened from. The name shows at once; only the
+ * channel you stop on is opened. Channels locked by the PIN are skipped.
+ */
 export function zap(dir: number): Channel | null {
   const st = player.get();
   if (!st.target || st.target.kind !== 'live') return null;
   const list = st.target.list;
   if (!list.length) return null;
   const i = list.findIndex((c) => c.key === (st.target as { channel: Channel }).channel.key);
-  const next = list[(i + dir + list.length) % list.length];
-  play({ kind: 'live', channel: next, list }, { windowed: null });
+  const step = dir < 0 ? -1 : 1;
+  let at = i < 0 && step < 0 ? 0 : i;
+  let next: Channel | null = null;
+  for (let n = 0; n < list.length && !next; n++) {
+    at = (at + step + list.length) % list.length;
+    if (!isItemLocked(list[at])) next = list[at];
+  }
+  if (!next) return null;
+  clearPending();
+  const target: PlaybackTarget = { kind: 'live', channel: next, list };
+  zapTarget = target;
+  player.set({
+    target, status: 'loading', time: 0, duration: 0, subtitle: '', error: '', audio: [], text: [],
+    audioIndex: -1, textIndex: -1, reconnecting: 0, serverNote: null,
+  });
+  zapTimer = setTimeout(openZapped, ZAP_DELAY);
   return next;
+}
+
+function openZapped() {
+  const target = zapTarget;
+  if (target) play(target, { windowed: null, zapped: true });
 }
 
 export function selectAudio(index: number): void {
@@ -453,9 +523,13 @@ document.addEventListener('visibilitychange', () => {
   if (!engine || !player.get().target) return;
   if (document.hidden) {
     saveProgress();
+    // Neither a reconnect nor a channel change may start the stream in the background.
+    clearTimeout(reconnectTimer);
+    clearTimeout(zapTimer);
     if (player.get().target!.kind === 'live') engine.stop();
     else engine.pause();
   } else if (player.get().target!.kind === 'live') {
-    load();
+    if (zapTarget) openZapped();
+    else load();
   }
 });

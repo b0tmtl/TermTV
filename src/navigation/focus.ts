@@ -117,6 +117,45 @@ export function focusById(fid: string, root: ParentNode = layerRoot()): boolean 
   return !!el;
 }
 
+// ---- Coming back to a screen --------------------------------------------------------------------
+// Long lists only mount what is on screen, so the element that had focus may not exist yet when a
+// screen comes back. Lists ask for the target as they mount, start there and focus it themselves;
+// this also works for results that arrive later. The user's next key press cancels it.
+
+export interface RestoreTarget {
+  /** data-fid of the element that had focus. */
+  fid: string;
+  /** Key of the item it showed: the list may have been reordered meanwhile. */
+  item?: string;
+  done?: boolean;
+}
+
+let restore: RestoreTarget | null = null;
+
+export function setRestore(target: RestoreTarget | null): void {
+  restore = target;
+}
+
+/** What still has to get focus back, if anything. */
+export function restoreTarget(): RestoreTarget | null {
+  return restore && !restore.done ? restore : null;
+}
+
+/** A list focused (or is about to focus) the target. */
+export function restoreDone(): void {
+  if (restore) restore.done = true;
+}
+
+export function wasRestored(): boolean {
+  return !!(restore && restore.done);
+}
+
+/** Focuses the current cell of a VGrid, wherever it is scrolled. */
+export function focusGrid(id: string): boolean {
+  const grid = layerRoot().querySelector(`[data-grid="${cssEscape(id)}"]`);
+  return !!grid && focusById(id + ':' + grid.getAttribute('data-grid-index'));
+}
+
 export function focusFirst(root: ParentNode = layerRoot()): boolean {
   const el = (root.querySelector('[data-focus-default]') || root.querySelector('[data-focus]')) as HTMLElement | null;
   if (el) focus(el);
@@ -157,6 +196,9 @@ export function setGlobalHandler(fn: (k: KeyInfo) => boolean): void {
   globalHandler = fn;
 }
 
+/** Keys that act once per press. A held OK used to open a title, start it, then pause it. */
+const ONCE = ['enter', 'back', 'play', 'pause', 'playPause', 'stop', 'next', 'prev', 'red', 'green', 'yellow', 'blue', 'info', 'menu', 'guide'];
+
 let lastMoveAt = 0;
 let fastAt = 0;
 
@@ -173,6 +215,9 @@ export function dispatchKey(k: KeyInfo): boolean {
     lastMoveAt = now;
   }
   let el = focused();
+  // `data-repeat`: buttons meant to be held (backspace, rewind, fast forward).
+  if (k.repeat && ONCE.indexOf(k.key) >= 0 && !(k.key === 'enter' && el && el.hasAttribute('data-repeat'))) return true;
+  if (!k.repeat) restore = null;
   const root = layerRoot();
   if (el && !root.contains(el)) el = null;
   if (!el) {

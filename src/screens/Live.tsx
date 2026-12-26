@@ -4,7 +4,7 @@ import { moveCategory, setHidden, sortCategoryViews, type CategoryView, type Ite
 import type { Channel } from '@/core/models';
 import { cleanTitle } from '@/core/normalize';
 import { formatTime, t } from '@/i18n';
-import { focusById, focusable } from '@/navigation/focus';
+import { focusById, focusGrid, focusable } from '@/navigation/focus';
 import { navigate, updateRoute } from '@/navigation/router';
 import {
   allBrowseItems, allViews, browseViews, countInView, fetchShortEpg, invalidateItemCache, isViewLocked, itemByKey, itemsInView, libraryState, nowNext, isFavoriteCategory,
@@ -181,7 +181,6 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
         onSelect: () => {
           invalidateItemCache();
           updateCategoryPrefs('live', (p) => ({ ...p, itemSort: m }));
-          setChanIdx(0);
         },
       })),
     );
@@ -217,8 +216,8 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
               clearTimeout(catTimer.current);
               if (i !== catIdx) {
                 selectCat(i);
-                setTimeout(() => focusById('lch:0'), 30);
-              } else focusById(`lch:${chanIdx}`);
+                setTimeout(() => focusGrid('lch'), 30);
+              } else focusGrid('lch');
               return true;
             }
             return false;

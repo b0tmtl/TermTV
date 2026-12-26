@@ -4,7 +4,7 @@
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { focus, focused, registerHandlers } from '@/navigation/focus';
+import { focus, focused, registerHandlers, restoreDone, restoreTarget } from '@/navigation/focus';
 import type { KeyInfo } from '@/platform/tv';
 
 export interface VGridProps<T> {
@@ -25,12 +25,28 @@ export interface VGridProps<T> {
   class?: string;
 }
 
+/** Items are recognized by `key` or `id`, whatever the list shows. */
+function keyOf(item: unknown): string | undefined {
+  const x = item as { key?: string; id?: string } | undefined;
+  return x ? x.key || x.id : undefined;
+}
+
+/** Where to start when the user comes back to this list; -1 when they don't. */
+function restoredIndex(id: string, items: unknown[]): number {
+  const r = restoreTarget();
+  if (!r || !items.length || r.fid.slice(0, r.fid.lastIndexOf(':')) !== id) return -1;
+  const byKey = r.item ? items.findIndex((i) => keyOf(i) === r.item) : -1;
+  return byKey >= 0 ? byKey : Math.max(0, Math.min(items.length - 1, Number(r.fid.slice(id.length + 1)) || 0));
+}
+
 export function VGrid<T>(p: VGridProps<T>) {
   const { items, columns, rowHeight, height } = p;
   const visibleRows = Math.max(1, Math.floor(height / rowHeight));
-  const [index, setIndex] = useState(Math.min(p.initialIndex || 0, Math.max(0, items.length - 1)));
-  const [top, setTop] = useState(() => clampTop(Math.floor((p.initialIndex || 0) / columns) - (p.leadRows || 0), visibleRows, items.length, columns));
-  const pendingFocus = useRef(false);
+  const [restored] = useState(() => restoredIndex(p.id, items));
+  const start = restored >= 0 ? restored : p.initialIndex || 0;
+  const [index, setIndex] = useState(Math.min(start, Math.max(0, items.length - 1)));
+  const [top, setTop] = useState(() => clampTop(Math.floor(start / columns) - (p.leadRows || 0), visibleRows, items.length, columns));
+  const pendingFocus = useRef(restored >= 0);
   const root = useRef<HTMLDivElement | null>(null);
 
   const totalRows = Math.ceil(items.length / columns);
@@ -55,6 +71,12 @@ export function VGrid<T>(p: VGridProps<T>) {
     const el = root.current && (root.current.querySelector(`[data-fid="${p.id}:${index}"]`) as HTMLElement | null);
     if (el) focus(el, { scroll: false });
   });
+
+  useLayoutEffect(() => {
+    if (restored < 0) return;
+    restoreDone();
+    if (p.onIndex) p.onIndex(restored);
+  }, []);
 
   // Items changed (another category): keep the index in range.
   useEffect(() => {
@@ -106,6 +128,9 @@ export function VGrid<T>(p: VGridProps<T>) {
         p.render(items[i], i, {
           id: `${p.id}:${i}`,
           onFocus: () => {
+            const el = focused();
+            const key = keyOf(items[i]);
+            if (el && key) el.setAttribute('data-item', key);
             if (i !== index) {
               setIndex(i);
               if (p.onIndex) p.onIndex(i);
@@ -124,6 +149,8 @@ export function VGrid<T>(p: VGridProps<T>) {
   return (
     <div
       class={'vgrid ' + (p.class || '')}
+      data-grid={p.id}
+      data-grid-index={index}
       style={{ height: height + 'px' }}
       ref={(el) => {
         root.current = el;

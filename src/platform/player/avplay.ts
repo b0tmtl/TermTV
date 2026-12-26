@@ -47,6 +47,7 @@ export class AvPlayEngine implements PlayerEngine {
   private audio = -1;
   private text = -1;
   private lastTime = 0;
+  private subTimer: ReturnType<typeof setTimeout> | undefined;
   private aspect: 'fit' | 'fill' | 'stretch' = 'fit';
 
   constructor(private ev: PlayerEvents) {
@@ -74,19 +75,22 @@ export class AvPlayEngine implements PlayerEngine {
     this.ev.status('loading');
     this.audio = -1;
     this.text = -1;
+    // Callbacks of a stream that was closed can still arrive: they must not touch the next one.
+    const current = () => loadId === this.loads;
     return new Promise((resolve, reject) => {
       try {
         this.av.open(url);
         this.av.setListener({
-          onbufferingstart: () => this.ev.status('buffering'),
-          onbufferingcomplete: () => this.ev.status(this.state() === 'PAUSED' ? 'paused' : 'playing'),
+          onbufferingstart: () => current() && this.ev.status('buffering'),
+          onbufferingcomplete: () => current() && this.ev.status(this.state() === 'PAUSED' ? 'paused' : 'playing'),
           oncurrentplaytime: (ms: number) => {
+            if (!current()) return;
             this.lastTime = ms / 1000;
             this.ev.time(this.lastTime);
           },
-          onstreamcompleted: () => this.ev.status('ended'),
-          onerror: (e: string) => this.ev.error(String(e)),
-          onsubtitlechange: (_duration: number, text: string) => this.ev.subtitle(text || ''),
+          onstreamcompleted: () => current() && this.ev.status('ended'),
+          onerror: (e: string) => current() && this.ev.error(String(e)),
+          onsubtitlechange: (duration: number, text: string) => current() && this.showSubtitle(text || '', Number(duration)),
           onevent: () => undefined,
         });
         try {
@@ -101,6 +105,7 @@ export class AvPlayEngine implements PlayerEngine {
         this.applyRect();
         this.av.prepareAsync(
           () => {
+            if (!current()) return resolve();
             this.av.play();
             this.ev.status('playing');
             this.ev.tracks();
@@ -129,6 +134,7 @@ export class AvPlayEngine implements PlayerEngine {
             }
           },
           (err: unknown) => {
+            if (!current()) return resolve();
             const msg = typeof err === 'string' ? err : 'PLAYER_ERROR';
             this.ev.error(msg);
             reject(new Error(msg));
@@ -140,6 +146,20 @@ export class AvPlayEngine implements PlayerEngine {
         reject(new Error(msg));
       }
     });
+  }
+
+  /** Shows a line for its duration (ms). Not every TV sends an empty line when it ends. */
+  private showSubtitle(text: string, duration: number) {
+    clearTimeout(this.subTimer);
+    this.ev.subtitle(text);
+    // Missing or meaningless durations: the line stays until the next one, as before.
+    if (!text || !(duration >= 100)) return;
+    const clear = () => {
+      // Paused in the middle of a line: keep it.
+      if (this.state() === 'PAUSED') this.subTimer = setTimeout(clear, 500);
+      else this.ev.subtitle('');
+    };
+    this.subTimer = setTimeout(clear, duration);
   }
 
   private state(): string {
@@ -166,11 +186,13 @@ export class AvPlayEngine implements PlayerEngine {
   }
 
   stop() {
+    this.loads++;
     this.close();
     this.ev.status('idle');
   }
 
   private close() {
+    clearTimeout(this.subTimer);
     try {
       const st = this.state();
       if (st !== 'NONE' && st !== 'IDLE') this.av.stop();
@@ -182,6 +204,7 @@ export class AvPlayEngine implements PlayerEngine {
 
   seek(seconds: number) {
     const ms = Math.max(0, Math.floor(seconds * 1000));
+    this.showSubtitle('', 0);
     try {
       this.av.seekTo(ms, () => undefined, () => undefined);
       this.lastTime = ms / 1000;
@@ -332,6 +355,7 @@ export class AvPlayEngine implements PlayerEngine {
   }
 
   destroy() {
+    this.loads++;
     this.close();
     this.obj.style.display = 'none';
   }

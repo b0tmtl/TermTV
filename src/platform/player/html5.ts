@@ -74,7 +74,7 @@ export class Html5Engine implements PlayerEngine {
     const kind = kindOf(url, opts.live);
     const w = window as any;
     if (kind === 'hls' && !v.canPlayType('application/vnd.apple.mpegurl')) {
-      await loadScript('vendor/hls.min.js');
+      if (!(await this.library('vendor/hls.min.js', gen))) return;
       if (w.Hls && w.Hls.isSupported()) {
         const ahead = opts.bufferSeconds ? Math.max(10, opts.bufferSeconds * 3) : 30;
         this.hls = new w.Hls({ enableWorker: true, lowLatencyMode: false, backBufferLength: 30, maxBufferLength: ahead });
@@ -87,7 +87,7 @@ export class Html5Engine implements PlayerEngine {
         this.hls.attachMedia(v);
       } else v.src = url;
     } else if (kind === 'ts') {
-      await loadScript('vendor/mpegts.js');
+      if (!(await this.library('vendor/mpegts.js', gen))) return;
       if (w.mpegts && w.mpegts.isSupported()) {
         this.ts = w.mpegts.createPlayer({ type: 'mpegts', isLive: opts.live, url }, { enableWorker: true, liveBufferLatencyChasing: opts.live && (opts.bufferSeconds || 0) <= 5, lazyLoad: false });
         this.ts.on(w.mpegts.Events.ERROR, (type: string, detail: string) => this.ev.error(`${type}: ${detail}`));
@@ -114,6 +114,17 @@ export class Html5Engine implements PlayerEngine {
     v.textTracks.addEventListener ? v.textTracks.addEventListener('change', this.onCue) : undefined;
   }
 
+  /** Loads a library; false when it failed, or when the user left or changed stream meanwhile. */
+  private async library(src: string, gen: number): Promise<boolean> {
+    try {
+      await loadScript(src);
+    } catch (e) {
+      if (gen === this.gen) this.ev.error(e instanceof Error ? e.message : String(e));
+      return false;
+    }
+    return gen === this.gen;
+  }
+
   play() {
     this.video.play().catch(() => undefined);
   }
@@ -123,6 +134,7 @@ export class Html5Engine implements PlayerEngine {
   }
 
   stop() {
+    this.gen++;
     this.teardown();
     this.ev.status('idle');
   }
@@ -260,6 +272,7 @@ export class Html5Engine implements PlayerEngine {
   }
 
   destroy() {
+    this.gen++;
     this.teardown();
     this.video.style.display = 'none';
   }

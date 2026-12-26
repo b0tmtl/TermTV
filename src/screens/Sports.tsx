@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { SPORT_ORDER, type SportId } from '@/core/sports';
 import { cleanTitle } from '@/core/normalize';
 import { formatDate, formatTime, t } from '@/i18n';
-import { focusById, focusable } from '@/navigation/focus';
+import { focusById, focusGrid, focusable } from '@/navigation/focus';
+import { updateRoute } from '@/navigation/router';
 import { hasGuide, libraryState } from '@/state/library';
 import { ensureSports, isLive, matchesFor, sportsState, type Match } from '@/state/sports';
 import { useStore } from '@/state/store';
@@ -21,13 +22,13 @@ type Tab = SportId | 'all';
 /** ("other" can't be a translation key: an object with "other" reads as plural forms.) */
 const sportName = (id: Tab) => t('sports.name.' + (id === 'other' ? 'others' : id));
 
-export function SportsScreen() {
+export function SportsScreen(props: { tab?: string }) {
   const version = useStore(libraryState, (s) => s.version);
   const epgVersion = useStore(libraryState, (s) => s.epgVersion);
   const status = useStore(sportsState, (s) => s.status);
   const all = useStore(sportsState, (s) => s.matches);
   const clock24 = useStore(user, (s) => s.data.settings.clock24h);
-  const [tab, setTab] = useState<Tab>('all');
+  const [tab, setTab] = useState<Tab>((props.tab as Tab) || 'all');
   const [, tick] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout>>();
 
@@ -57,6 +58,7 @@ export function SportsScreen() {
   }, [all, Math.floor(now / 60000)]);
 
   const current = tabs.some((x) => x.id === tab) ? tab : 'all';
+  useEffect(() => updateRoute({ tab } as never), [tab]);
   const list = useMemo(() => matchesFor(current, now), [all, current, Math.floor(now / 60000)]);
 
   const when = (m: Match): string => {
@@ -117,7 +119,7 @@ export function SportsScreen() {
             if (k.key === 'right' || k.key === 'enter') {
               clearTimeout(timer.current);
               setTab(tabs[i].id);
-              setTimeout(() => focusById('sm:0'), 30);
+              setTimeout(() => focusGrid('sm'), 30);
               return true;
             }
             return false;

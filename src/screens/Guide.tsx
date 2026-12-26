@@ -6,7 +6,8 @@ import { Glyph } from '@/ui/Glyph';
 import type { Channel } from '@/core/models';
 import { cleanTitle } from '@/core/normalize';
 import { formatDate, formatTime, t } from '@/i18n';
-import { focus, focusable, registerHandlers } from '@/navigation/focus';
+import { focus, focusable, registerHandlers, restoreDone, restoreTarget } from '@/navigation/focus';
+import { updateRoute } from '@/navigation/router';
 import type { KeyInfo } from '@/platform/tv';
 import { hasGuide, libraryState, programmes } from '@/state/library';
 import { useStore } from '@/state/store';
@@ -47,21 +48,29 @@ function blocksFor(ch: Channel, from: number, to: number): Block[] {
   return out;
 }
 
-export function GuideScreen() {
+export function GuideScreen(props: { tabId?: string }) {
   useStore(libraryState, (s) => s.version);
   const epgVersion = useStore(libraryState, (s) => s.epgVersion);
   const data = useStore(user, (s) => s.data);
   const clock24 = data.settings.clock24h;
   const tabs = useMemo(() => liveCategories(), [data.categories.live, data.favoriteCategories, data.favorites, data.locked, libraryState.get().version]);
-  const [tab, setTab] = useState(0);
+  const [tab, setTab] = useState(() => Math.max(0, tabs.findIndex((x) => x.id === props.tabId)));
   const tabId = tabs[Math.min(tab, tabs.length - 1)] ? tabs[Math.min(tab, tabs.length - 1)].id : '';
   const channels = useMemo(() => channelsFor(tabId), [tabId, data.categories.live.itemSort, libraryState.get().version]);
   const now = Date.now();
   const [winStart, setWinStart] = useState(Math.floor(now / STEP) * STEP);
-  const [row, setRow] = useState(0);
-  const [top, setTop] = useState(0);
+  // Back from the player: the channel it was opened from.
+  const [backRow] = useState(() => {
+    const r = restoreTarget();
+    if (!r || r.fid.indexOf('gp:') !== 0) return -1;
+    const i = channels.findIndex((c) => c.key === r.item);
+    if (i >= 0) restoreDone();
+    return i;
+  });
+  const [row, setRow] = useState(Math.max(0, backRow));
+  const [top, setTop] = useState(Math.max(0, Math.min(backRow - 3, channels.length - VISIBLE_ROWS)));
   const [cursor, setCursor] = useState(now);
-  const [gridFocused, setGridFocused] = useState(false);
+  const [gridFocused, setGridFocused] = useState(backRow >= 0);
 
   const winEnd = winStart + SPAN;
   const ch = channels[row];
@@ -188,6 +197,7 @@ export function GuideScreen() {
             return (
               <div
                 key={b.start}
+                data-item={c.key}
                 class={'g-prog' + (isNow ? ' live' : '') + (b.empty ? ' empty' : '')}
                 style={{ left: x + 2 + 'px', width: w - 4 + 'px' }}
                 {...focusable({
@@ -228,6 +238,7 @@ export function GuideScreen() {
                 id: 'gt:' + tb.id,
                 onEnter: () => {
                   setTab(i);
+                  updateRoute({ tabId: tb.id } as never);
                   setRow(0);
                   setTop(0);
                 },

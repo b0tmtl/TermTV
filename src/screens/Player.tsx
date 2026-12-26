@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Glyph } from '@/ui/Glyph';
 import { LoadingDots } from '@/ui/LoadingDots';
-import { toast } from '@/ui/ui-state';
+import { dismissTopDialog, toast } from '@/ui/ui-state';
 import type { Channel } from '@/core/models';
 import { cleanTitle, splitYear } from '@/core/normalize';
 import { formatDuration, formatTime, t } from '@/i18n';
-import { focusById, focusable } from '@/navigation/focus';
+import { focusById, focusable, focused } from '@/navigation/focus';
 import { back } from '@/navigation/router';
 import type { KeyInfo } from '@/platform/tv';
 import { nowNext } from '@/state/library';
@@ -61,8 +61,16 @@ export function PlayerScreen() {
 
   // No target (e.g. stopped elsewhere): leave.
   useEffect(() => {
-    if (!target) back();
+    if (target) return;
+    while (dismissTopDialog()); // a menu left open over the player
+    back();
   }, [target]);
+
+  // The focused button or channel went away with its panel: the player itself takes the keys, or
+  // the next arrow press would only find a new element to focus.
+  useEffect(() => {
+    if (!focused()) focusById('pc:root');
+  }, [controls, panel]);
 
   const showControls = (focusId?: string) => {
     setControls(true);
@@ -303,14 +311,14 @@ export function PlayerScreen() {
             )}
             {!live && (
               <div class="controls">
-                <span class="btn small" {...focusable({ id: 'pc:rw', onEnter: () => scrubStep(-1) })}>
+                <span class="btn small" data-repeat="" {...focusable({ id: 'pc:rw', onEnter: () => scrubStep(-1) })}>
                   <Icon name="rw" />
                 </span>
                 <span class="btn small" {...focusable({ id: 'pc:play', onEnter: togglePause })}>
                   <Icon name={st.status === 'paused' ? 'play' : 'pause'} />
                   {st.status === 'paused' ? t('player.play') : t('player.pause')}
                 </span>
-                <span class="btn small" {...focusable({ id: 'pc:ff', onEnter: () => scrubStep(1) })}>
+                <span class="btn small" data-repeat="" {...focusable({ id: 'pc:ff', onEnter: () => scrubStep(1) })}>
                   <Icon name="ff" />
                 </span>
                 <span class="btn small" {...focusable({ id: 'pc:tracks', onEnter: trackMenu })}>

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { setLanguage, t } from '@/i18n';
-import { dispatchKey, focus, focusById, focusFirst, focusInto, onFocusChange, setGlobalHandler } from '@/navigation/focus';
+import { dispatchKey, focus, focusById, focusFirst, focusInto, onFocusChange, setGlobalHandler, setRestore, wasRestored } from '@/navigation/focus';
 import { back, currentRoute, goSection, router, type Route } from '@/navigation/router';
 import { installTouch } from '@/platform/android';
 import { exitApp, mapKey, registerKeys, type Key } from '@/platform/tv';
@@ -49,8 +49,8 @@ function renderRoute(r: Route, partial?: boolean) {
     case 'addSource': return <AddSourceScreen editId={r.editId} />;
     case 'home': return <HomeScreen />;
     case 'live': return <LiveScreen categoryId={r.categoryId} channelKey={r.channelKey} />;
-    case 'guide': return <GuideScreen />;
-    case 'sports': return <SportsScreen />;
+    case 'guide': return <GuideScreen tabId={r.tabId} />;
+    case 'sports': return <SportsScreen tab={r.tab} />;
     case 'vod': return <VodScreen kind={r.kind} categoryId={r.categoryId} />;
     case 'details': return <DetailsScreen itemKey={r.key} />;
     case 'search': return <SearchScreen scope={r.scope} q={r.q} />;
@@ -106,9 +106,15 @@ export function App() {
   // Keyed on the screen itself, not the entry: screens update their route params as you browse.
   const screenKey =
     stack.length + ':' + route.name + ('kind' in route ? ':' + route.kind : '') + (partial && NEEDS_LIBRARY.indexOf(route.name) >= 0 ? ':wait' : '');
+  // Before the screen renders: its lists start where the user left them.
+  const restoredFor = useRef('');
+  if (restoredFor.current !== screenKey) {
+    restoredFor.current = screenKey;
+    setRestore(entry.focus ? { fid: entry.focus, item: entry.focusItem } : null);
+  }
   useLayoutEffect(() => {
     const root = screenRef.current;
-    if (!root || hasDialog()) return;
+    if (!root || hasDialog() || wasRestored()) return;
     const tryFocus = () => (entry.focus && focusById(entry.focus, root)) || focusFirst(root);
     if (!tryFocus()) setTimeout(tryFocus, 50);
   }, [screenKey]);

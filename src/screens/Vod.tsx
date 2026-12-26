@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Glyph } from '@/ui/Glyph';
 import { moveCategory, setHidden, sortCategoryViews, type CategoryView, type ItemSort } from '@/core/categories';
 import type { Item } from '@/core/models';
 import { t } from '@/i18n';
-import { focusById, focusable } from '@/navigation/focus';
+import { focusById, focusGrid, focusable } from '@/navigation/focus';
 import { navigate, updateRoute } from '@/navigation/router';
 import { allBrowseItems, allViews, browseViews, countInView, invalidateItemCache, isFavoriteCategory, isViewLocked, itemByKey, itemsInView, libraryState, recentlyAdded } from '@/state/library';
 import { useStore } from '@/state/store';
@@ -70,6 +70,11 @@ export function VodScreen({ kind, categoryId }: { kind: 'movie' | 'series'; cate
     return v ? itemsInView(v) : [];
   }, [cat && cat.id, data.categories[kind].itemSort, data.favorites, unlocked, libraryState.get().version]);
 
+  // Coming back must find the same category, even when others appeared above it.
+  useEffect(() => {
+    if (cat) updateRoute({ categoryId: cat.id } as never);
+  }, [cat && cat.id]);
+
   if (!cat) {
     return (
       <div class="screen-pad">
@@ -82,7 +87,6 @@ export function VodScreen({ kind, categoryId }: { kind: 'movie' | 'series'; cate
   const select = (i: number) => {
     if (i === catIdx || !cats[i]) return;
     setCatId(cats[i].id);
-    updateRoute({ categoryId: cats[i].id } as never);
   };
 
   const catMenu = (c: CatEntry) => {
@@ -155,7 +159,8 @@ export function VodScreen({ kind, categoryId }: { kind: 'movie' | 'series'; cate
             if (k.key === 'right' || k.key === 'enter') {
               clearTimeout(timer.current);
               select(i);
-              setTimeout(() => focusById('vg:0'), 30);
+              if (i === catIdx) focusGrid('vg');
+              else setTimeout(() => focusGrid('vg'), 30);
               return true;
             }
             return false;

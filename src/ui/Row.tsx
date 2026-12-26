@@ -1,6 +1,6 @@
 import { toChildArray, type ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { onFocusChange } from '@/navigation/focus';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { focusById, onFocusChange, restoreDone, restoreTarget } from '@/navigation/focus';
 import { Prompt } from './Cards';
 
 /** Cards rendered at first; about one screen width. More are added as focus moves right. */
@@ -14,10 +14,20 @@ const STEP = 12;
  */
 export function Row({ path, cmd, count, children, id }: { path: string; cmd?: string; count?: ComponentChildren; children: ComponentChildren; id?: string }) {
   const all = toChildArray(children);
-  const [shown, setShown] = useState(FIRST);
+  // Coming back to a card of this row: mount up to it.
+  const [restored] = useState(() => {
+    const r = restoreTarget();
+    return r ? all.findIndex((c) => !!c && typeof c === 'object' && (c.props as { id?: string }).id === r.fid) : -1;
+  });
+  const [shown, setShown] = useState(Math.max(FIRST, restored + STEP));
   const inner = useRef<HTMLDivElement>(null);
   const shownRef = useRef(shown);
   shownRef.current = shown;
+
+  useLayoutEffect(() => {
+    const r = restored >= 0 ? restoreTarget() : null;
+    if (r && focusById(r.fid)) restoreDone();
+  }, []);
 
   useEffect(
     () =>

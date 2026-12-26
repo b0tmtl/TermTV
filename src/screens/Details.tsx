@@ -3,7 +3,7 @@ import { Glyph } from '@/ui/Glyph';
 import type { Episode, Item, Movie, MovieDetails, Series, SeriesDetails } from '@/core/models';
 import { cleanTitle, splitYear } from '@/core/normalize';
 import { formatDuration, formatMinutes, t } from '@/i18n';
-import { focusable, focused, focusFirst } from '@/navigation/focus';
+import { focusById, focusable, focused, focusFirst, restoreTarget } from '@/navigation/focus';
 import { replace } from '@/navigation/router';
 import { itemByKey, libraryState, movieDetails, seriesDetails, variantsOf } from '@/state/library';
 import { useStore } from '@/state/store';
@@ -29,7 +29,11 @@ export function DetailsScreen({ itemKey }: { itemKey: string }) {
     autoFocused.current = focused();
   }, []);
   useEffect(() => {
-    if (details && root.current && focused() === autoFocused.current) setTimeout(() => focusFirst(root.current!), 0);
+    if (details && root.current && focused() === autoFocused.current) {
+      // Back from the player: the episode it was started from.
+      const r = restoreTarget();
+      setTimeout(() => root.current && ((r && focusById(r.fid, root.current)) || focusFirst(root.current)), 0);
+    }
   }, [details]);
 
   const [variants, setVariants] = useState<Item[]>([]);
