@@ -173,6 +173,7 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
     audioIndex: -1, textIndex: -1, windowed: !!opts.windowed, reconnecting: 0, serverNote: null, scrub: null, speed: 1,
   });
   e.setRect(opts.windowed || null);
+  windowKey = rectKey(opts.windowed);
   currentUrl = urlFor(target);
   if (target.kind === 'live') recordHistory({ key: target.channel.key, kind: 'live' });
   else if (target.kind === 'movie') recordHistory({ key: target.movie.key, kind: 'movie' });
@@ -297,10 +298,18 @@ export function stop(): void {
   clearInterval(resumeTimer);
   if (engine) engine.stop();
   setScreenSaver(true);
+  windowKey = null;
   player.set({ target: null, status: 'idle', subtitle: '', windowed: false });
 }
 
+/** Position the engine was last given, so screens can call setWindow on every render for free. */
+let windowKey: string | null = null;
+const rectKey = (r: Rect | null | undefined) => (r ? [r.x, r.y, r.w, r.h].join() : 'full');
+
 export function setWindow(rect: Rect | null): void {
+  const key = rectKey(rect);
+  if (key === windowKey) return;
+  windowKey = key;
   if (engine) engine.setRect(rect);
   player.set({ windowed: !!rect });
 }

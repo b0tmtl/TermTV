@@ -11,6 +11,7 @@ import type { KeyInfo } from '@/platform/tv';
 import { nowNext } from '@/state/library';
 import { SPEEDS, cancelScrub, commitScrub, nextEpisode, play, player, retry, scrubStep, scrubToFraction, selectAudio, setSpeed, selectText, setAspect, setWindow, stop, togglePause, zap } from '@/state/player';
 import { useStore } from '@/state/store';
+import type { FocusHandlers } from '@/navigation/focus';
 import { isFavorite, user } from '@/state/user';
 import { Img } from '@/ui/Cards';
 import { showMenu } from '@/ui/Dialog';
@@ -21,7 +22,11 @@ import { VGrid } from '@/ui/VGrid';
 const HIDE_AFTER = 5000;
 
 export function PlayerScreen() {
-  const st = useStore(player, (s) => s);
+  // Not the time: it changes several times a second, and only the seek bar shows it (VodBar).
+  const st = useStore(player, (s) => ({
+    target: s.target, status: s.status, subtitle: s.subtitle, error: s.error, audio: s.audio, text: s.text, audioIndex: s.audioIndex,
+    textIndex: s.textIndex, reconnecting: s.reconnecting, serverNote: s.serverNote, speed: s.speed, engine: s.engine,
+  }));
   // Once the video plays, repaint the overlay once: TVs can leave stale pieces of what was drawn
   // over the video plane (the loading indicator) on screen.
   useEffect(() => {
@@ -221,7 +226,6 @@ export function PlayerScreen() {
   let title = '';
   let sub = '';
   let progress = 0;
-  let scrubAt: number | null = null;
   let left = '';
   let right = '';
   if (target.kind === 'live') {
@@ -238,10 +242,6 @@ export function PlayerScreen() {
   } else {
     title = target.kind === 'movie' ? splitYear(cleanTitle(target.movie.name)).title : cleanTitle(target.series.name);
     sub = target.kind === 'episode' ? `S${target.episode.season} · E${target.episode.episode}  ${target.episode.title}` : '';
-    progress = st.duration ? st.time / st.duration : 0;
-    scrubAt = st.scrub !== null && st.duration ? Math.max(0, Math.min(1, st.scrub / st.duration)) : null;
-    left = formatDuration(st.time);
-    right = st.duration ? '-' + formatDuration(st.duration - st.time) : '';
   }
 
   const subsClass = `subs ${settings.subtitles.position} ${settings.subtitles.size} ${settings.subtitles.background}`;
@@ -288,18 +288,11 @@ export function PlayerScreen() {
             <div class="clock">{formatTime(Date.now(), settings.clock24h)}</div>
           </div>
           <div class="bottom">
-            {(progress > 0 || !live) && (
+            {!live && <VodBar onKey={seekKeys} />}
+            {live && progress > 0 && (
               <>
-                <div class="bar" {...(!live ? focusable({ id: 'pc:seek', onKey: seekKeys }) : {})} style={{ outline: 'none' }}>
+                <div class="bar" style={{ outline: 'none' }}>
                   <i style={{ width: Math.max(0, Math.min(1, progress)) * 100 + '%' }} />
-                  {scrubAt !== null && (
-                    <b class="scrub" style={{ left: scrubAt * 100 + '%' }}>
-                      <span class="scrub-label" style={{ left: scrubAt < 0.12 ? '-3px' : scrubAt > 0.88 ? '-394px' : '-197px' }}>
-                        {formatDuration(st.scrub!)}
-                        <span class="dim"> ({st.scrub! >= st.time ? '+' : '-'}{formatDuration(Math.abs(st.scrub! - st.time))})</span>
-                      </span>
-                    </b>
-                  )}
                 </div>
                 <div class="times">
                   <span>{left}</span>
@@ -397,6 +390,32 @@ export function PlayerScreen() {
   }
 }
 
+/** Seek bar and times of a movie or episode: the only part of the player that redraws as it plays. */
+function VodBar({ onKey }: { onKey: FocusHandlers['onKey'] }) {
+  const { time, duration, scrub } = useStore(player, (s) => ({ time: Math.floor(s.time), duration: s.duration, scrub: s.scrub }));
+  const progress = duration ? time / duration : 0;
+  const scrubAt = scrub !== null && duration ? Math.max(0, Math.min(1, scrub / duration)) : null;
+  return (
+    <>
+      <div class="bar" {...focusable({ id: 'pc:seek', onKey })} style={{ outline: 'none' }}>
+        <i style={{ width: Math.max(0, Math.min(1, progress)) * 100 + '%' }} />
+        {scrubAt !== null && (
+          <b class="scrub" style={{ left: scrubAt * 100 + '%' }}>
+            <span class="scrub-label" style={{ left: scrubAt < 0.12 ? '-3px' : scrubAt > 0.88 ? '-394px' : '-197px' }}>
+              {formatDuration(scrub!)}
+              <span class="dim"> ({scrub! >= time ? '+' : '-'}{formatDuration(Math.abs(scrub! - time))})</span>
+            </span>
+          </b>
+        )}
+      </div>
+      <div class="times">
+        <span>{formatDuration(time)}</span>
+        <span class="spacer" />
+        <span>{duration ? '-' + formatDuration(duration - time) : ''}</span>
+      </div>
+    </>
+  );
+}
 
 function speedLabel(r: number): string {
   return String(r).replace('.', t('player.decimal')) + '×';

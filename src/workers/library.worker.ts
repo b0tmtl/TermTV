@@ -6,6 +6,7 @@ import { dropHiddenCategories } from '@/core/categories';
 import { normalizeText } from '@/core/normalize';
 import type { Programme, Source } from '@/core/models';
 import { decode, decodeTimes, encode, gunzipBytes, packLibrary, unpackLibrary } from './cache-codec';
+import { fingerprint } from './fingerprint';
 import { setUrlRewriter, streamBytes } from '@/platform/http';
 import { M3UCollector, M3UParser } from '@/providers/m3u';
 import { XmltvParser } from '@/providers/xmltv';
@@ -93,6 +94,11 @@ async function handle(req: LibraryRequest) {
       useProxy(req.proxy);
       const lib = await refresh(req.source, req.id);
       if (req.skip) dropHiddenCategories(lib, lib.sourceId, req.skip);
+      lib.fingerprint = fingerprint(lib);
+      if (req.known && req.known === lib.fingerprint) {
+        post({ type: 'unchanged', id: req.id, updatedAt: lib.updatedAt, account: lib.account });
+        return;
+      }
       // Show it right away; compressing and saving takes a few seconds on a TV.
       pending.set(pendingKey('library', lib.sourceId), lib);
       post({ type: 'library', id: req.id, library: lib });

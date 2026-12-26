@@ -189,6 +189,7 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
 
   const nn = focusedChannel ? nowNextFrom(epg, focusedChannel) : {};
   const width = 688;
+  const height = Math.round((width * 9) / 16);
 
   return (
     <div class="live">
@@ -280,7 +281,15 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
         )}
       </div>
       <div class="col-preview">
-        <div ref={hole} class="preview-hole" style={{ left: 40, top: 34, width, height: Math.round((width * 9) / 16), boxShadow: playingKey ? undefined : 'none', background: playingKey ? 'transparent' : 'var(--panel)' }}>
+        {playingKey && (
+          <>
+            <div class="preview-mask" style={{ left: 0, right: 0, top: 0, height: 34 }} />
+            <div class="preview-mask" style={{ left: 0, width: 40, top: 34, height }} />
+            <div class="preview-mask" style={{ left: 40 + width, right: 0, top: 34, height }} />
+            <div class="preview-mask" style={{ left: 0, right: 0, top: 34 + height, bottom: 0 }} />
+          </>
+        )}
+        <div ref={hole} class="preview-hole" style={{ left: 40, top: 34, width, height, background: playingKey ? 'transparent' : 'var(--panel)' }}>
           {playingKey && (playStatus === 'loading' || playStatus === 'buffering') && (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
               <LoadingDots />
@@ -298,7 +307,7 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
           )}
         </div>
         {focusedChannel && (
-          <div class="preview-info" style={{ top: 34 + Math.round((width * 9) / 16) + 30 }}>
+          <div class="preview-info" style={{ top: 34 + height + 30 }}>
             <h2 class="ellipsis">{cleanTitle(focusedChannel.name)}</h2>
             {nn.now ? (
               <>

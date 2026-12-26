@@ -210,7 +210,9 @@ html.tv .card .art { transition: none; }
 .chan-item .two .prog { display: block; font-size: 19px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
 .chan-item[data-focused] .two .prog { color: var(--accent-ink); opacity: .8; }
 .chan-item .playing { color: var(--ok); margin-left: 10px; font-size: 18px; }
-.preview-hole { position: absolute; border-radius: 4px; box-shadow: 0 0 0 4000px var(--bg); border: 2px solid var(--line2); }
+/* The video shows through the hole; four plain panels cover the column around it. */
+.preview-hole { position: absolute; border: 2px solid var(--line2); }
+.preview-mask { position: absolute; background: var(--bg); }
 .preview-info { position: absolute; left: 40px; right: 40px; }
 .preview-info h2 { margin: 0 0 6px; font-size: 34px; }
 .preview-info .when { color: var(--accent); font-size: 22px; margin-bottom: 10px; }

@@ -36,9 +36,13 @@ export class XmltvParser {
     this.buf += chunk;
     let pos = 0;
     let incomplete = false;
+    // Next match of each tag, searched again only once passed: looking for the next <channel from
+    // every programme rescanned the rest of the chunk each time.
+    let ps = -2;
+    let cs = -2;
     for (;;) {
-      const ps = this.buf.indexOf(PROG_START, pos);
-      const cs = this.buf.indexOf(CHAN_START, pos);
+      if (ps !== -1 && ps < pos) ps = this.buf.indexOf(PROG_START, pos);
+      if (cs !== -1 && cs < pos) cs = this.buf.indexOf(CHAN_START, pos);
       let start: number;
       let endTag: string;
       if (ps < 0 && cs < 0) break;

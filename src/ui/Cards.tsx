@@ -1,17 +1,32 @@
 import type { ComponentChildren } from 'preact';
 import { Glyph } from './Glyph';
 import { isWatched } from '@/state/user';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { Channel, Item } from '@/core/models';
+import { cardImageUrl } from '@/core/images';
 import { cleanTitle, splitYear } from '@/core/normalize';
-import { focusable, type FocusHandlers } from '@/navigation/focus';
+import { focusable, scrollingFast, type FocusHandlers } from '@/navigation/focus';
 import { playableUrl } from '@/state/library';
 
-/** Image with a text placeholder when missing or broken. */
-export function Img({ src, alt }: { src?: string; alt: string }) {
+/**
+ * Image with a text placeholder when missing or broken. While a key is held to scroll, new images
+ * wait until it is released, so the TV doesn't download and decode posters that already went by.
+ * `card`: shown at card size, so a smaller file is enough (see cardImageUrl).
+ */
+export function Img({ src, alt, card }: { src?: string; alt: string; card?: boolean }) {
   const [broken, setBroken] = useState(false);
-  if (!src || broken) return <div class="ph">{alt}</div>;
-  return <img src={imageUrl(src)} alt="" onError={() => setBroken(true)} />;
+  const [fullSize, setFullSize] = useState(false);
+  const [ready, setReady] = useState(() => !scrollingFast());
+  useEffect(() => {
+    if (ready) return;
+    const timer = setInterval(() => !scrollingFast() && setReady(true), 100);
+    return () => clearInterval(timer);
+  }, [ready]);
+  if (!src || broken || !ready) return <div class="ph">{alt}</div>;
+  const url = imageUrl(src);
+  const small = card && !fullSize ? cardImageUrl(url) : url;
+  // The smaller file may not exist: try the provider's own URL before giving up.
+  return <img src={small} alt="" onError={() => (small !== url ? setFullSize(true) : setBroken(true))} />;
 }
 
 function imageUrl(src: string): string {
@@ -39,7 +54,7 @@ export function PosterCard({ item, id, progress, favorite, locked, badge, sub, .
   return (
     <div class="card poster" {...focusable({ ...h, id })}>
       <div class="art">
-        <Img src={item.image} alt={title} />
+        <Img src={item.image} alt={title} card />
         {badge && <span class="badge">{badge}</span>}
         {favorite && <span class="fav"><Glyph n="star" /></span>}
         {locked && <span class="lock"><Glyph n="lock" /></span>}
@@ -61,7 +76,7 @@ export function ChannelCard({ item, id, favorite, locked, sub, ...h }: CardProps
   return (
     <div class="card channel" {...focusable({ ...h, id })}>
       <div class="art">
-        <Img src={item.image} alt={title} />
+        <Img src={item.image} alt={title} card />
         {favorite && <span class="fav"><Glyph n="star" /></span>}
         {locked && <span class="lock"><Glyph n="lock" /></span>}
       </div>

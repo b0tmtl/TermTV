@@ -157,8 +157,21 @@ export function setGlobalHandler(fn: (k: KeyInfo) => boolean): void {
   globalHandler = fn;
 }
 
+let lastMoveAt = 0;
+let fastAt = 0;
+
+/** True while an arrow or page key is held (or pressed very quickly): lists fly by. */
+export function scrollingFast(): boolean {
+  return Date.now() - fastAt < 200;
+}
+
 /** Entry point for every key press. */
 export function dispatchKey(k: KeyInfo): boolean {
+  if (isArrow(k) || k.key === 'chUp' || k.key === 'chDown') {
+    const now = Date.now();
+    if (k.repeat || now - lastMoveAt < 120) fastAt = now;
+    lastMoveAt = now;
+  }
   let el = focused();
   const root = layerRoot();
   if (el && !root.contains(el)) el = null;

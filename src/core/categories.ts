@@ -298,11 +298,9 @@ export function sortItems<T extends Item>(items: T[], mode: ItemSort, ctx: ItemS
   const byOrder = (a: T, b: T) => a.order - b.order;
   switch (mode) {
     case 'az':
-      out.sort((a, b) => naturalCompare(sortKey(a.name), sortKey(b.name)) || byOrder(a, b));
-      break;
+      return byName(out, 1);
     case 'za':
-      out.sort((a, b) => naturalCompare(sortKey(b.name), sortKey(a.name)) || byOrder(a, b));
-      break;
+      return byName(out, -1);
     case 'number':
       out.sort((a, b) => num(a) - num(b) || byOrder(a, b));
       break;
@@ -324,6 +322,31 @@ export function sortItems<T extends Item>(items: T[], mode: ItemSort, ctx: ItemS
       out.sort(byOrder);
   }
   return out;
+}
+
+/** Sorts by cleaned title, cleaning each title once (not on every comparison). */
+function byName<T extends Item>(items: T[], dir: 1 | -1): T[] {
+  return items
+    .map((i) => ({ i, k: sortKey(i.name) }))
+    .sort((a, b) => dir * naturalCompare(a.k, b.k) || a.i.order - b.i.order)
+    .map((x) => x.i);
+}
+
+/** The `n` most recently added items that pass `keep`, newest first, without sorting them all. */
+export function newestItems<T extends Item>(items: T[], n: number, keep: (i: T) => boolean): T[] {
+  const newestFirst = (a: { i: T; at: number }, b: { i: T; at: number }) => (b.i.added || 0) - (a.i.added || 0) || a.at - b.at;
+  let best: Array<{ i: T; at: number }> = [];
+  let floor = 0;
+  for (let at = 0; at < items.length; at++) {
+    const i = items[at];
+    if (!i.added || i.added <= floor || !keep(i)) continue;
+    best.push({ i, at });
+    if (best.length >= n * 2) {
+      best = best.sort(newestFirst).slice(0, n);
+      floor = best[n - 1].i.added || 0;
+    }
+  }
+  return best.sort(newestFirst).slice(0, n).map((x) => x.i);
 }
 
 function num(i: Item): number {

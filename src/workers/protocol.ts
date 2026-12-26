@@ -17,6 +17,8 @@ export interface SourceLibrary {
   account?: XtreamAccount;
   /** Xtream: the server URL that answered (the main one or a backup). */
   server?: string;
+  /** Content hash of the last refresh (see fingerprint.ts); absent once titles were dropped since. */
+  fingerprint?: string;
 }
 
 export interface SourceEpg {
@@ -37,7 +39,7 @@ export interface EpgChannelRef {
 }
 
 export type LibraryRequest =
-  | { type: 'refresh'; id: number; source: Source; proxy?: string; skip?: Partial<Record<MediaKind, string[]>> }
+  | { type: 'refresh'; id: number; source: Source; proxy?: string; skip?: Partial<Record<MediaKind, string[]>>; known?: string }
   | { type: 'decode'; id: number; store: 'library' | 'epg'; chunks: ArrayBuffer[] }
   | { type: 'gunzip'; id: number; chunks: ArrayBuffer[] }
   | { type: 'encode'; id: number; store: 'library' | 'epg'; key: string; value?: unknown }
@@ -46,6 +48,8 @@ export type LibraryRequest =
 export type LibraryResponse =
   | { type: 'progress'; id: number; stage: string; loaded?: number; total?: number }
   | { type: 'library'; id: number; library: SourceLibrary | null; info?: string; sentAt?: number }
+  /** The refresh brought the library the app already has (`known`). */
+  | { type: 'unchanged'; id: number; updatedAt: number; account?: XtreamAccount }
   | { type: 'epg'; id: number; epg: SourceEpg | null }
   | { type: 'encoded'; id: number; chunks: ArrayBuffer[] }
   | { type: 'raw'; id: number; bytes: ArrayBuffer; ms: number }

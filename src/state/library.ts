@@ -4,7 +4,7 @@
 // the store only carries status and version counters that components subscribe to.
 
 import {
-  anyIdMatches, buildCategoryViews, dropHiddenCategories, idMatches, isHidden, markKnown, sortItems, visibleCategories, type CategoryView, type ItemSort,
+  anyIdMatches, buildCategoryViews, dropHiddenCategories, idMatches, isHidden, markKnown, newestItems, sortItems, visibleCategories, type CategoryView, type ItemSort,
 } from '@/core/categories';
 import type { Category, Channel, Episode, Item, MediaKind, Movie, Programme, Series, SeriesDetails, MovieDetails, Source } from '@/core/models';
 import { ALL_KINDS, DocKind, type SearchResult } from '@/core/search/engine';
@@ -151,11 +151,6 @@ export async function initLibrary(): Promise<void> {
           cacheState.set((c) => ({ library: { ...c.library, [s.id]: { ...c.library[s.id], decode } } }));
         }
       }
-      const epg = await loadCache('epg', s.id);
-      if (epg) {
-        const decoded = await decodeOnUiThread<SourceEpg>('epg', epg).catch(() => null);
-        if (decoded) sourceEpgs.set(s.id, decoded.value);
-      }
     }),
   );
   libraryState.set({ stage: undefined });
@@ -163,10 +158,22 @@ export async function initLibrary(): Promise<void> {
   combine();
   const combineMs = Date.now() - tc;
   for (const s of sources) cacheState.set((c) => (c.library[s.id] ? { library: { ...c.library, [s.id]: { ...c.library[s.id], decode: (c.library[s.id].decode || '') + ' · ready ' + combineMs + ' ms' } } } : {}));
-  libraryState.set((s) => ({ epgVersion: s.epgVersion + 1 }));
+  // The guide comes after the library is on screen: it can be as slow to read.
+  await Promise.all(sources.map((s) => loadCachedEpg(s.id)));
   const stale = sources.filter((s) => !sourceLibs.has(s.id) || user.get().app.refreshOnLaunch);
   if (stale.length) refreshSources(stale);
   else if (!byKey.size) libraryState.set({ status: 'empty' });
+}
+
+async function loadCachedEpg(sourceId: string): Promise<void> {
+  if (sourceEpgs.has(sourceId) || !sourceLibs.has(sourceId)) return;
+  const epg = await loadCache('epg', sourceId);
+  const decoded = epg ? await decodeOnUiThread<SourceEpg>('epg', epg).catch(() => null) : null;
+  // A refresh may have brought a newer guide, or the source may be gone.
+  if (!decoded || sourceEpgs.has(sourceId) || !sourceLibs.has(sourceId)) return;
+  sourceEpgs.set(sourceId, decoded.value);
+  libraryState.set((s) => ({ epgVersion: s.epgVersion + 1 }));
+  scheduleGuideSearch();
 }
 
 /**
@@ -214,17 +221,33 @@ export async function refreshSource(source: Source): Promise<boolean> {
   setStage('start');
   try {
     const skip = await hiddenInEveryProfile().catch(() => undefined);
-    const res = await libraryWorker().call({ type: 'refresh', source, proxy: dataProxy(), skip }, (p) => {
+    // Not when the last save failed: the full answer is needed to save it again.
+    const current = sourceLibs.get(source.id);
+    const saved = cacheState.get().library[source.id];
+    const known = current && saved && saved.ok && !saved.stage ? current.fingerprint : undefined;
+    const res = await libraryWorker().call({ type: 'refresh', source, proxy: dataProxy(), skip, known }, (p) => {
       if (p.type === 'progress') setStage(p.stage, p.loaded, p.total);
     });
-    if (res.type !== 'library' || !res.library) throw new Error('No data');
-    sourceLibs.set(source.id, res.library);
+    const unchanged = res.type === 'unchanged';
+    if (res.type === 'unchanged') {
+      const l = sourceLibs.get(source.id);
+      if (l) sourceLibs.set(source.id, { ...l, updatedAt: res.updatedAt, account: res.account || l.account });
+    } else {
+      if (res.type !== 'library' || !res.library) throw new Error('No data');
+      sourceLibs.set(source.id, res.library);
+    }
     libraryState.set((s) => {
       const errors = { ...s.errors };
       delete errors[source.id];
       return { errors };
     });
     done();
+    if (unchanged) {
+      // Same titles: keep the lists, the search index and the saved copy. The guide still moves on.
+      libraryState.set({ status: byKey.size ? 'ready' : 'empty' });
+      refreshEpg(source);
+      return true;
+    }
     combine();
     persist('library', source.id).then(() => refreshEpg(source));
     return true;
@@ -250,7 +273,7 @@ export async function refreshEpg(source: Source): Promise<void> {
     if (res.type === 'epg' && res.epg) {
       sourceEpgs.set(source.id, res.epg);
       libraryState.set((s) => ({ epgVersion: s.epgVersion + 1 }));
-      scheduleSearch();
+      scheduleGuideSearch();
       persist('epg', source.id);
     }
   } catch (e) {
@@ -419,7 +442,8 @@ async function dropNewlyHidden(): Promise<void> {
   for (const src of enabledSources()) {
     const l = sourceLibs.get(src.id);
     if (!l || libraryState.get().refreshing[src.id]) continue;
-    const copy: SourceLibrary = { ...l, categories: l.categories.map((c) => ({ ...c })), episodes: l.episodes ? { ...l.episodes } : undefined };
+    // No fingerprint: these are no longer the titles of the last refresh.
+    const copy: SourceLibrary = { ...l, fingerprint: undefined, categories: l.categories.map((c) => ({ ...c })), episodes: l.episodes ? { ...l.episodes } : undefined };
     if (dropHiddenCategories(copy, src.id, skip) > 0) {
       sourceLibs.set(src.id, copy);
       persist('library', src.id, copy);
@@ -498,10 +522,7 @@ export function recentlyAdded(kind: 'movie' | 'series', limit = 40): Item[] {
   if (snapshot) return snapshotItems(kind === 'movie' ? snapshot.newMovies : snapshot.newSeries).slice(0, limit);
   const all = derived(`new|${kind}`, () => {
     const list: Item[] = kind === 'movie' ? movies : series;
-    return list
-      .filter((i) => i.added && !isItemLocked(i) && !hiddenItem(i))
-      .sort((a, b) => (b.added || 0) - (a.added || 0))
-      .slice(0, 200);
+    return newestItems(list, 200, (i) => !isItemLocked(i) && !hiddenItem(i));
   });
   return all.slice(0, limit);
 }
@@ -750,14 +771,25 @@ let searchBuild = 0;
  */
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let searchPending = false;
+/** Only the guide changed: its index is separate, the (much bigger) library one stays. */
+let guideSearchPending = false;
 let lastKeyAt = 0;
 if (typeof document !== 'undefined') document.addEventListener('keydown', () => (lastKeyAt = Date.now()), true);
 
 function scheduleSearch(): void {
   searchPending = true;
+  scheduleSearchBuild();
+}
+
+function scheduleGuideSearch(): void {
+  guideSearchPending = true;
+  scheduleSearchBuild();
+}
+
+function scheduleSearchBuild(): void {
   clearTimeout(searchTimer);
   const tick = () => {
-    if (!searchPending) return;
+    if (!searchPending && !guideSearchPending) return;
     if (Date.now() - lastKeyAt < 2500) {
       searchTimer = setTimeout(tick, 1000);
       return;
@@ -768,10 +800,13 @@ function scheduleSearch(): void {
 }
 
 function flushSearch(): void {
-  if (!searchPending) return;
+  if (!searchPending && !guideSearchPending) return;
+  const all = searchPending;
   searchPending = false;
+  guideSearchPending = false;
   clearTimeout(searchTimer);
-  buildSearch();
+  if (all) buildSearch();
+  else buildGuideSearch();
 }
 
 function buildSearch() {
