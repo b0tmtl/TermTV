@@ -2,6 +2,8 @@
 // points, and handles next episode / channel up-down.
 
 import type { Channel, Episode, Movie, Series } from '@/core/models';
+import { languageName } from '@/core/languages';
+import { cleanSubtitle } from '@/core/subtitles';
 import { avplayAvailable, AvPlayEngine } from '@/platform/player/avplay';
 import { exoAvailable, ExoEngine } from '@/platform/player/exoplayer';
 import { Html5Engine } from '@/platform/player/html5';
@@ -69,6 +71,9 @@ let triedAltFormat = false;
 /** True once the video has advanced in this session (see saveProgress). */
 let playedThisSession = false;
 let startedAt = 0;
+/** The user chose a track by hand: stop applying the preferred language. */
+let pickedAudio = false;
+let pickedText = false;
 let playStartedAt = 0;
 /** Backup server URLs tried since the stream last played. */
 let serversTried = 0;
@@ -95,7 +100,7 @@ const events = {
     player.set({ time: t, duration: engine ? engine.duration() : 0 });
   },
   subtitle(text: string) {
-    player.set({ subtitle: text });
+    player.set({ subtitle: cleanSubtitle(text) });
   },
   error(message: string) {
     onError(message);
@@ -125,10 +130,10 @@ function applyTrackPreferences(audio: Track[], text: Track[]) {
   const s = user.get().data.settings;
   if (!engine) return;
   const pick = (tracks: Track[], lang: string) =>
-    lang ? tracks.find((t) => t.language.toLowerCase().indexOf(lang.toLowerCase()) === 0 || t.label.toLowerCase().indexOf(lang.toLowerCase()) >= 0) : undefined;
+    lang ? tracks.find((t) => languageName(t.language) === languageName(lang) || t.label.toLowerCase().indexOf(languageName(lang).toLowerCase()) >= 0) : undefined;
   const a = pick(audio, s.audioLanguage);
-  if (a && a.index !== engine.currentAudio()) engine.selectAudio(a.index);
-  if (s.subtitlesAuto && engine.currentText() < 0) {
+  if (!pickedAudio && a && a.index !== engine.currentAudio()) engine.selectAudio(a.index);
+  if (!pickedText && s.subtitlesAuto && engine.currentText() < 0) {
     const t = pick(text, s.subtitleLanguage) || text[0];
     if (t) {
       engine.selectText(t.index);
@@ -157,6 +162,8 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
   triedAltFormat = false;
   serversTried = 0;
   playedThisSession = false;
+  pickedAudio = false;
+  pickedText = false;
   startedAt = opts.startAt || 0;
   playStartedAt = Date.now();
   clearTimeout(scrubTimer);
@@ -416,12 +423,14 @@ export function zap(dir: number): Channel | null {
 
 export function selectAudio(index: number): void {
   if (!engine) return;
+  pickedAudio = true;
   engine.selectAudio(index);
   player.set({ audioIndex: index });
 }
 
 export function selectText(index: number): void {
   if (!engine) return;
+  pickedText = true;
   engine.selectText(index);
   player.set({ textIndex: index });
 }

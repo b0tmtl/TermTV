@@ -919,7 +919,12 @@ user.subscribe((s) => {
     clearTimeout(unhideTimer);
     unhideTimer = setTimeout(categoriesChanged, 2000);
   }
-  if (s.data !== lastData || s.app !== lastApp || s.unlocked !== lastUnlocked) {
+  const d = s.data;
+  const o = lastData;
+  if (
+    d.categories !== o.categories || d.favorites !== o.favorites || d.history !== o.history || d.locked !== o.locked ||
+    d.favoriteCategories !== o.favoriteCategories || d.settings !== o.settings || s.app !== lastApp || s.unlocked !== lastUnlocked
+  ) {
     derivedCache.clear();
     clearTimeout(filterTimer);
     filterTimer = setTimeout(updateSearchFilters, 300);

@@ -118,6 +118,7 @@ async function refresh(source: Source, id: number): Promise<SourceLibrary> {
     });
     post({ type: 'progress', id, stage: 'library' });
     const lib = await client.loadLibrary(source.id);
+    if (!lib.live.length && !lib.movies.length && !lib.series.length) throw new Error('The server returned an empty library');
     return { sourceId: source.id, updatedAt: Date.now(), ...lib, epgUrls: [client.xmltvUrl()], account, server: client.base };
   }
   const collector = new M3UCollector(source.id);

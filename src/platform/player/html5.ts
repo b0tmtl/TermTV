@@ -240,7 +240,7 @@ export class Html5Engine implements PlayerEngine {
     for (let i = 0; i < tt.length; i++) {
       if (tt[i].mode !== 'hidden' || !tt[i].activeCues) continue;
       const cues = tt[i].activeCues!;
-      for (let c = 0; c < cues.length; c++) lines.push(((cues[c] as VTTCue).text || '').replace(/<[^>]+>/g, ''));
+      for (let c = 0; c < cues.length; c++) lines.push((cues[c] as VTTCue).text || '');
     }
     this.ev.subtitle(lines.join('\n'));
   }
