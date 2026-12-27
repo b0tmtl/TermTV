@@ -9,11 +9,12 @@ import { formatDate, formatTime, t } from '@/i18n';
 import { focus, focusable, registerHandlers, restoreDone, restoreTarget } from '@/navigation/focus';
 import { updateRoute } from '@/navigation/router';
 import type { KeyInfo } from '@/platform/tv';
-import { hasGuide, libraryState, programmes } from '@/state/library';
+import { catchupFrom, hasCatchup, hasGuide, libraryState, programmes } from '@/state/library';
 import { useStore } from '@/state/store';
 import { user } from '@/state/user';
 import { Img, Prompt } from '@/ui/Cards';
-import { favoriteToggle, startPlayback, unlockIfNeeded, favoriteCategoryToggle } from '@/ui/actions';
+import { favoriteToggle, itemMenu, startPlayback, unlockIfNeeded, favoriteCategoryToggle } from '@/ui/actions';
+import { playCatchup } from '@/ui/catchup';
 import { toast } from '@/ui/ui-state';
 import { channelsFor, liveCategories } from './Live';
 
@@ -32,6 +33,11 @@ interface Block {
   title: string;
   desc?: string;
   empty?: boolean;
+}
+
+/** A programme that is over and can be played again. */
+function replayable(ch: Channel, b: Block): boolean {
+  return !b.empty && b.end <= Date.now() && b.start >= catchupFrom(ch) && hasCatchup(ch);
 }
 
 function blocksFor(ch: Channel, from: number, to: number): Block[] {
@@ -149,6 +155,10 @@ export function GuideScreen(props: { tabId?: string }) {
       case 'red':
         favoriteToggle(ch);
         return true;
+      case 'yellow':
+      case 'menu':
+        itemMenu(ch);
+        return true;
       case 'enter':
         openBlock(ch, current);
         return true;
@@ -164,6 +174,8 @@ export function GuideScreen(props: { tabId?: string }) {
       startPlayback({ kind: 'live', channel: c, list: channels });
     } else if (b.start > tnow) {
       toast(t('guide.startsAt', { time: formatTime(b.start, clock24), date: formatDate(b.start) }));
+    } else if (replayable(c, b)) {
+      playCatchup(c, { channelEpgId: c.epgId || c.key, start: b.start, end: b.end, title: b.title, desc: b.desc });
     } else {
       toast(t('guide.ended'));
     }
@@ -209,7 +221,7 @@ export function GuideScreen(props: { tabId?: string }) {
                   },
                 })}
               >
-                <div class="tt">{b.title}</div>
+                <div class="tt">{replayable(c, b) && <Glyph n="recent" gap />}{b.title}</div>
                 {!b.empty && (
                   <div class="tm">
                     {formatTime(b.start, clock24)} – {formatTime(b.end, clock24)}

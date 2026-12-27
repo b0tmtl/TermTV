@@ -19,6 +19,8 @@ export interface SourceLibrary {
   server?: string;
   /** Content hash of the last refresh (see fingerprint.ts); absent once titles were dropped since. */
   fingerprint?: string;
+  /** Sections the server didn't answer for; the app keeps the ones it has. Never saved. */
+  failed?: MediaKind[];
 }
 
 export interface SourceEpg {

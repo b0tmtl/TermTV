@@ -6,6 +6,8 @@
 import {
   anyIdMatches, buildCategoryViews, dropHiddenCategories, idMatches, isHidden, markKnown, newestItems, sortItems, topItems, visibleCategories, type CategoryView, type ItemSort,
 } from '@/core/categories';
+import { m3uCatchupUrl } from '@/core/catchup';
+import { relinker } from '@/core/relink';
 import type { Category, Channel, Episode, Item, MediaKind, Movie, Programme, Series, SeriesDetails, MovieDetails, Source } from '@/core/models';
 import { ALL_KINDS, DocKind, type SearchResult } from '@/core/search/engine';
 import { ANDROID_PROXY, isAndroid } from '@/platform/android';
@@ -14,7 +16,8 @@ import { parseBytes, unpackLibrary } from '@/workers/cache-codec';
 import type { EpgChannelRef, SearchBuildDocs, SourceEpg, SourceLibrary } from '@/workers/protocol';
 import { cacheState, deleteCache, loadCache, loadSmall, noteStage, saveCache, saveSmall, withTimeout } from './cache';
 import { createStore } from './store';
-import { hiddenInEveryProfile, updateCategoryPrefs, user } from './user';
+import { whenNotPlaying } from './playing';
+import { hiddenInEveryProfile, remapItemKeys, updateCategoryPrefs, user } from './user';
 import { toast } from '@/ui/ui-state';
 import { t } from '@/i18n';
 import { libraryWorker, searchWorker } from './workers';
@@ -161,8 +164,38 @@ export async function initLibrary(): Promise<void> {
   // The guide comes after the library is on screen: it can be as slow to read.
   await Promise.all(sources.map((s) => loadCachedEpg(s.id)));
   const stale = sources.filter((s) => !sourceLibs.has(s.id) || user.get().app.refreshOnLaunch);
-  if (stale.length) refreshSources(stale);
-  else if (!byKey.size) libraryState.set({ status: 'empty' });
+  for (const s of stale) {
+    // A video opened meanwhile gets the whole connection; the saved library is enough until its end.
+    if (sourceLibs.has(s.id)) whenNotPlaying(() => refreshIfThere(s.id));
+    else refreshSource(s);
+  }
+  if (stale.length) return;
+  if (!byKey.size) libraryState.set({ status: 'empty' });
+}
+
+/** A refresh that waited: the source may have been changed or removed since. */
+function refreshIfThere(sourceId: string): void {
+  const src = enabledSources().filter((s) => s.id === sourceId)[0];
+  if (src && !libraryState.get().refreshing[sourceId]) refreshSource(src);
+}
+
+/** The guide after a library refresh; not during a video, unless there is no guide for now. */
+function refreshEpgSoon(source: Source): void {
+  const e = sourceEpgs.get(source.id);
+  if (e && e.to > Date.now() + 3600000) whenNotPlaying(() => refreshEpg(source));
+  else refreshEpg(source);
+}
+
+/** Sections the server didn't answer for: keep the ones of the last refresh. */
+export function withKeptSections(lib: SourceLibrary, old: SourceLibrary | undefined): SourceLibrary {
+  const failed = lib.failed || [];
+  const out: SourceLibrary = { ...lib, failed: undefined };
+  if (!old) return out;
+  out.categories = lib.categories.concat(old.categories.filter((c) => failed.indexOf(c.kind) >= 0));
+  if (failed.indexOf('live') >= 0) out.live = old.live;
+  if (failed.indexOf('movie') >= 0) out.movies = old.movies;
+  if (failed.indexOf('series') >= 0) out.series = old.series;
+  return out;
 }
 
 async function loadCachedEpg(sourceId: string): Promise<void> {
@@ -204,6 +237,8 @@ async function persist(store: 'library' | 'epg', sourceId: string, value?: unkno
   }
 }
 
+const SECTION_LABELS: Record<MediaKind, string> = { live: 'nav.live', movie: 'nav.movies', series: 'nav.series' };
+
 export async function refreshSources(sources: Source[] = enabledSources()): Promise<void> {
   await Promise.all(sources.map((s) => refreshSource(s)));
 }
@@ -229,27 +264,35 @@ export async function refreshSource(source: Source): Promise<boolean> {
       if (p.type === 'progress') setStage(p.stage, p.loaded, p.total);
     });
     const unchanged = res.type === 'unchanged';
+    let failed: MediaKind[] = [];
     if (res.type === 'unchanged') {
       const l = sourceLibs.get(source.id);
       if (l) sourceLibs.set(source.id, { ...l, updatedAt: res.updatedAt, account: res.account || l.account });
     } else {
       if (res.type !== 'library' || !res.library) throw new Error('No data');
-      sourceLibs.set(source.id, res.library);
+      failed = res.library.failed || [];
+      sourceLibs.set(source.id, failed.length ? withKeptSections(res.library, sourceLibs.get(source.id)) : res.library);
+    }
+    if (source.config.type === 'm3u') {
+      const lib = sourceLibs.get(source.id)!;
+      remapItemKeys(relinker(source.id, unchanged ? undefined : current, lib)).catch((e) => console.warn('favorites not updated', e));
     }
     libraryState.set((s) => {
       const errors = { ...s.errors };
-      delete errors[source.id];
+      if (failed.length) errors[source.id] = t('sources.partial', { sections: failed.map((k) => t(SECTION_LABELS[k])).join(', ') });
+      else delete errors[source.id];
       return { errors };
     });
     done();
     if (unchanged) {
       // Same titles: keep the lists, the search index and the saved copy. The guide still moves on.
       libraryState.set({ status: byKey.size ? 'ready' : 'empty' });
-      refreshEpg(source);
+      refreshEpgSoon(source);
       return true;
     }
     combine();
-    persist('library', source.id).then(() => refreshEpg(source));
+    // The worker holds what it downloaded; with kept sections it needs the whole.
+    persist('library', source.id, failed.length ? sourceLibs.get(source.id) : undefined).then(() => refreshEpgSoon(source));
     return true;
   } catch (e) {
     done();
@@ -671,6 +714,39 @@ export function episodeUrl(series: Series, ep: Episode): string {
   return c ? c.episodeUrl(ep) : ep.url || '';
 }
 
+/** Whether past programmes of this channel can be played. */
+export function hasCatchup(ch: Channel): boolean {
+  return !!ch.archive && (!!xtreamClient(ch.sourceId) || !!m3uCatchupUrl(ch.url || '', ch.catchup || '', 0, 60000));
+}
+
+/** Oldest programme start that can still be played. */
+export function catchupFrom(ch: Channel): number {
+  return Date.now() - (ch.archiveDays || 7) * 86400000;
+}
+
+/** Stream of a past programme, from `start` (inside it) to its end. */
+export function catchupUrl(ch: Channel, start: number, end: number, format: 'ts' | 'm3u8' = 'ts'): string {
+  const c = xtreamClient(ch.sourceId);
+  if (!c) return m3uCatchupUrl(ch.url || '', ch.catchup || '', start, end) || '';
+  const lib = sourceLibs.get(ch.sourceId);
+  return c.catchupUrl(ch, start, (end - start) / 60000, format, lib && lib.account);
+}
+
+/** Programmes that can be played again, the latest first (the one on now included). */
+export async function catchupProgrammes(ch: Channel): Promise<Programme[]> {
+  const now = Date.now();
+  const playable = (p: Programme) => p.start < now - 60000 && p.start >= catchupFrom(ch);
+  let list: Programme[] = [];
+  if (xtreamClient(ch.sourceId)) {
+    const all = (await withServers(ch.sourceId, (x) => x.archiveEpg(ch)).catch(() => [])).filter(playable);
+    const marked = all.filter((p) => p.archive || p.end > now);
+    // Some servers never set the mark.
+    list = marked.some((p) => p.end <= now) ? marked : all;
+  }
+  if (!list.length) list = programmes(ch).filter(playable);
+  return list.slice().sort((a, b) => b.start - a.start);
+}
+
 /** URL to give the player; in desktop dev mode it goes through the proxy. */
 export function playableUrl(url: string): string {
   const proxy = devProxy();
@@ -683,9 +759,11 @@ export async function movieDetails(movie: Movie): Promise<MovieDetails> {
   const cached = detailsCache.get(movie.key);
   if (cached) return cached;
   const c = xtreamClient(movie.sourceId);
-  const d: MovieDetails = c ? await withServers(movie.sourceId, (x) => x.movieDetails(movie)).catch(() => ({})) : {};
+  const got = c ? await withServers(movie.sourceId, (x) => x.movieDetails(movie)).catch(() => null) : {};
+  const d: MovieDetails = got || {};
   if (!d.year && movie.year) d.year = movie.year;
-  detailsCache.set(movie.key, d);
+  // Failed: ask again the next time the movie is opened.
+  if (got) detailsCache.set(movie.key, d);
   return d;
 }
 

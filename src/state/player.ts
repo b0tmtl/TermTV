@@ -1,20 +1,22 @@
 // Playback: picks the engine, tracks state, auto-reconnects stalled live streams, saves resume
 // points, and handles next episode / channel up-down.
 
-import type { Channel, Episode, Movie, Series } from '@/core/models';
+import type { Channel, Episode, Movie, Programme, Series } from '@/core/models';
 import { languageName } from '@/core/languages';
 import { cleanSubtitle } from '@/core/subtitles';
 import { avplayAvailable, AvPlayEngine } from '@/platform/player/avplay';
 import { exoAvailable, ExoEngine } from '@/platform/player/exoplayer';
 import { Html5Engine } from '@/platform/player/html5';
-import type { PlayerEngine, PlayerStatus, Rect, Track } from '@/platform/player/types';
+import type { PlayerEngine, PlayerStatus, Rect, StreamInfo, Track } from '@/platform/player/types';
 import { setScreenSaver } from '@/platform/tv';
-import { episodeUrl, isItemLocked, playableUrl, sourceServers, streamUrl, switchServer } from './library';
+import { catchupUrl, episodeUrl, isItemLocked, itemByKey, itemsInView, playableUrl, sourceServers, streamUrl, switchServer, viewOfItem } from './library';
+import { setPlaying } from './playing';
 import { createStore } from './store';
 import { BUFFER_SECONDS, recordHistory, saveResume, user, type ProfileSettings } from './user';
 
 export type PlaybackTarget =
   | { kind: 'live'; channel: Channel; list: Channel[] }
+  | { kind: 'catchup'; channel: Channel; programme: Programme }
   | { kind: 'movie'; movie: Movie }
   | { kind: 'episode'; series: Series; episode: Episode; episodes: Episode[] };
 
@@ -44,6 +46,10 @@ export interface PlayerState {
   speed: number;
   /** Picture size; kept from one video to the next, like the engine does. */
   aspect: Aspect;
+  /** Seconds until the next episode starts, while that is announced. */
+  nextIn: number | null;
+  /** "Stream info" panel shown; stays on from one video to the next. */
+  info: boolean;
   engine: string;
 }
 
@@ -65,6 +71,8 @@ export const player = createStore<PlayerState>({
   scrub: null,
   speed: 1,
   aspect: 'fit',
+  nextIn: null,
+  info: false,
   engine: '',
 });
 
@@ -88,8 +96,32 @@ let speedToApply = false;
 /** Early ends (dropped connections) without real progress in between, and where the last one was. */
 let drops = 0;
 let dropAt = 0;
-/** Left the app while a movie was loading: where to load it from on return. */
+/** Closed while the app was in the background: where to open the movie again. */
 let reloadFrom: number | null = null;
+/** It was paused then: open it when the user presses play. */
+let reloadOnPlay = false;
+/**
+ * Catch-up streams start at the time in their address and can't be relied on to seek: jumping opens
+ * the stream again from there. This is where the open one starts, in seconds into the programme.
+ */
+let catchupBase = 0;
+
+/** What went wrong since the video was opened (stream info). */
+export interface PlaybackHealth {
+  /** Times it stopped to wait for data, and for how long in all (ms). */
+  stalls: number;
+  stalledMs: number;
+  /** Times it had to be opened again. */
+  reloads: number;
+}
+let health: PlaybackHealth = { stalls: 0, stalledMs: 0, reloads: 0 };
+let stalledAt = 0;
+
+/** Announced this long before the end of an episode (seconds). */
+const NEXT_UP = 10;
+let nextCancelled = false;
+/** Counts down once the episode has ended without announcing the next one. */
+let nextTimer: ReturnType<typeof setInterval> | undefined;
 /** The user chose a track by hand: stop applying the preferred language. */
 let pickedAudio = false;
 let pickedText = false;
@@ -127,6 +159,8 @@ function clearPending() {
   clearTimeout(historyTimer);
   clearTimeout(reconnectTimer);
   clearTimeout(stallTimer);
+  clearInterval(nextTimer);
+  nextTimer = undefined;
   zapTarget = null;
 }
 
@@ -158,6 +192,15 @@ const events = {
     const before = player.get().status;
     if (s === 'buffering' && before === 'paused') lastProgressAt = Date.now();
     if (s !== before) clearTimeout(stallTimer);
+    if (stalledAt && s !== 'buffering') {
+      health.stalledMs += Date.now() - stalledAt;
+      stalledAt = 0;
+    }
+    // Not the wait after a jump: that one is normal.
+    if (s === 'buffering' && before === 'playing' && playedSinceLoad && Date.now() - seekedAt > 10000) {
+      health.stalls++;
+      stalledAt = Date.now();
+    }
     // Shorter interruptions are hardly noticed.
     if (s === 'buffering' && before === 'playing' && playedSinceLoad) stallTimer = setTimeout(onStall, 1500);
     player.set({ status: s, bufferPercent: null });
@@ -179,7 +222,9 @@ const events = {
       lastTime = t;
       lastProgressAt = Date.now();
     }
-    player.set({ time: t, duration: engine ? engine.duration() : 0 });
+    t += catchupBase;
+    const duration = videoDuration();
+    player.set({ time: t, duration, nextIn: nextTimer ? player.get().nextIn : announceNext(t, duration) });
   },
   subtitle(text: string) {
     if (!zapTarget) player.set({ subtitle: cleanSubtitle(text) });
@@ -202,6 +247,43 @@ const events = {
     applyTrackPreferences(audio, text);
   },
 };
+
+/** Length of the video in seconds; a catch-up stream doesn't know how long its programme is. */
+function videoDuration(): number {
+  const { target } = player.get();
+  if (target && target.kind === 'catchup') return (target.programme.end - target.programme.start) / 1000;
+  return engine ? engine.duration() : 0;
+}
+
+/** Position in the video, in seconds. */
+function videoTime(): number {
+  return engine ? engine.time() + catchupBase : 0;
+}
+
+function followingEpisode(dir = 1): Episode | undefined {
+  const { target } = player.get();
+  if (!target || target.kind !== 'episode') return undefined;
+  return target.episodes[target.episodes.findIndex((e) => e.key === target.episode.key) + dir];
+}
+
+/** Seconds left before the next episode, in the last moments of this one. */
+function announceNext(time: number, duration: number): number | null {
+  const left = (duration - time) / (player.get().speed || 1);
+  if (left > NEXT_UP + 5) nextCancelled = false; // went back after cancelling
+  if (nextCancelled || !(duration > 60) || left <= 0 || left > NEXT_UP) return null;
+  return user.get().data.settings.autoplayNext && followingEpisode() ? Math.ceil(left) : null;
+}
+
+/** "Cancel" on the announcement: the episode plays to its end, then the player closes. */
+export function cancelNext(): boolean {
+  if (player.get().nextIn === null) return false;
+  if (nextTimer) stop(); // it has ended already
+  else {
+    nextCancelled = true;
+    player.set({ nextIn: null });
+  }
+  return true;
+}
 
 function getEngine(): PlayerEngine {
   const native = user.get().data.settings.playerEngine === 'native';
@@ -251,6 +333,11 @@ function urlFor(target: PlaybackTarget, altFormat = false): string {
     const fmt = user.get().data.settings.liveFormat;
     return streamUrl(target.channel, altFormat ? (fmt === 'ts' ? 'm3u8' : 'ts') : fmt);
   }
+  if (target.kind === 'catchup') {
+    const fmt = user.get().data.settings.liveFormat;
+    const { start, end } = target.programme;
+    return catchupUrl(target.channel, start + catchupBase * 1000, end, altFormat ? (fmt === 'ts' ? 'm3u8' : 'ts') : fmt);
+  }
   if (target.kind === 'movie') return streamUrl(target.movie);
   return episodeUrl(target.series, target.episode);
 }
@@ -272,15 +359,20 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
   stalls = [];
   drops = 0;
   dropAt = 0;
-  reloadFrom = null;
+  catchupBase = 0;
+  nextCancelled = false;
+  health = { stalls: 0, stalledMs: 0, reloads: 0 };
+  stalledAt = 0;
+  setPlaying(true);
   clearTimeout(scrubTimer);
   const e = getEngine();
   player.set({
     target, status: 'loading', time: 0, duration: 0, subtitle: '', error: '', audio: [], text: [],
-    audioIndex: -1, textIndex: -1, windowed: !!opts.windowed, reconnecting: 0, bufferPercent: null, serverNote: null, scrub: null, speed: 1,
+    audioIndex: -1, textIndex: -1, windowed: !!opts.windowed, reconnecting: 0, bufferPercent: null, serverNote: null, scrub: null, speed: 1, nextIn: null,
   });
   e.setRect(opts.windowed || null);
   windowKey = rectKey(opts.windowed);
+  windowRect = opts.windowed || null;
   currentUrl = urlFor(target);
   if (target.kind === 'live') {
     const record = () => recordHistory({ key: target.channel.key, kind: 'live' });
@@ -288,7 +380,7 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
     else record();
   }
   else if (target.kind === 'movie') recordHistory({ key: target.movie.key, kind: 'movie' });
-  else recordHistory({ key: target.series.key, kind: 'series', episodeKey: target.episode.key });
+  else if (target.kind === 'episode') recordHistory({ key: target.series.key, kind: 'series', episodeKey: target.episode.key });
   setScreenSaver(false);
   startTimers();
   await load(opts.startAt);
@@ -309,6 +401,15 @@ async function load(startAt?: number) {
   clearTimeout(reconnectTimer);
   clearTimeout(stallTimer);
   loadGen++;
+  reloadFrom = null;
+  reloadOnPlay = false;
+  if (st.target.kind === 'catchup') {
+    // Addresses are to the minute.
+    catchupBase = Math.floor((startAt || 0) / 60) * 60;
+    startAt = undefined;
+    currentUrl = urlFor(st.target, triedAltFormat);
+    player.set({ time: catchupBase, duration: videoDuration() });
+  }
   lastProgressAt = Date.now();
   lastTime = -1;
   loadStart = startAt || 0;
@@ -323,7 +424,7 @@ async function load(startAt?: number) {
 }
 
 function sourceOf(target: PlaybackTarget): string {
-  return target.kind === 'live' ? target.channel.sourceId : target.kind === 'movie' ? target.movie.sourceId : target.series.sourceId;
+  return target.kind === 'live' || target.kind === 'catchup' ? target.channel.sourceId : target.kind === 'movie' ? target.movie.sourceId : target.series.sourceId;
 }
 
 /** Next backup server URL for this stream, if any is left untried. True when switched. */
@@ -349,10 +450,10 @@ function onError(message: string) {
   if (handledGen === loadGen) return;
   handledGen = loadGen;
   // Live: an Xtream stream that fails as .ts often works as .m3u8 (and the other way round).
-  if (st.target.kind === 'live' && !triedAltFormat && st.target.channel.sourceId && /\/live\//.test(currentUrl)) {
+  if ((st.target.kind === 'live' || st.target.kind === 'catchup') && !triedAltFormat && st.target.channel.sourceId && /\/(live|timeshift)\//.test(currentUrl)) {
     triedAltFormat = true;
     currentUrl = urlFor(st.target, true);
-    load();
+    load(position());
     return;
   }
   // The server may be down: try the source's backup URLs before giving up.
@@ -370,6 +471,7 @@ function reconnect() {
   const n = st.reconnecting + 1;
   // A live stream that keeps stalling: its server may be failing, move to a backup URL.
   if (n >= 3 && tryNextServer(st)) return;
+  health.reloads++;
   player.set({ reconnecting: n, status: 'buffering' });
   clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(() => {
@@ -436,7 +538,7 @@ function saveProgress() {
  */
 function droppedEarly(st: PlayerState): boolean {
   if (!st.target || st.target.kind === 'live' || !playedThisSession) return false;
-  const dur = engine ? engine.duration() : 0;
+  const dur = videoDuration();
   if (!(dur > 0) || st.time > dur * 0.9 || dur - st.time < 30) return false;
   drops = st.time > dropAt + 30 ? 1 : drops + 1;
   dropAt = st.time;
@@ -447,14 +549,38 @@ function onEnded() {
   const st = player.get();
   saveProgress();
   if (droppedEarly(st)) return reconnect();
-  if (st.target && st.target.kind === 'episode' && user.get().data.settings.autoplayNext) {
-    if (nextEpisode()) return;
-  }
   if (!st.target) return;
+  if (user.get().data.settings.autoplayNext && !nextCancelled && followingEpisode()) {
+    if (st.nextIn !== null) nextEpisode();
+    else countDownToNext(); // ended sooner than its length said
+    return;
+  }
   if (st.target.kind === 'live') return reconnect();
   // Nothing left to play: close, which takes the player screen back to where it was opened.
   playedThisSession = false; // saved above; some engines report position 0 once ended
   stop();
+}
+
+function countDownToNext() {
+  playedThisSession = false; // saved already
+  player.set({ nextIn: NEXT_UP });
+  clearInterval(nextTimer);
+  nextTimer = setInterval(() => {
+    if (document.hidden) return;
+    const left = (player.get().nextIn || 0) - 1;
+    if (left > 0) player.set({ nextIn: left });
+    else nextEpisode();
+  }, 1000);
+}
+
+/** Stream details and what went wrong so far, for the "stream info" panel. */
+export function playbackInfo(): StreamInfo & PlaybackHealth {
+  const waiting = stalledAt ? Date.now() - stalledAt : 0;
+  return { ...(engine && engine.info ? engine.info() : {}), ...health, stalledMs: health.stalledMs + waiting };
+}
+
+export function toggleInfo(): void {
+  player.set({ info: !player.get().info });
 }
 
 export function stop(): void {
@@ -465,17 +591,22 @@ export function stop(): void {
   if (engine) engine.stop();
   setScreenSaver(true);
   windowKey = null;
-  player.set({ target: null, status: 'idle', subtitle: '', windowed: false });
+  windowRect = null;
+  reloadFrom = null;
+  setPlaying(false);
+  player.set({ target: null, status: 'idle', subtitle: '', windowed: false, nextIn: null });
 }
 
 /** Position the engine was last given, so screens can call setWindow on every render for free. */
 let windowKey: string | null = null;
+let windowRect: Rect | null = null;
 const rectKey = (r: Rect | null | undefined) => (r ? [r.x, r.y, r.w, r.h].join() : 'full');
 
 export function setWindow(rect: Rect | null): void {
   const key = rectKey(rect);
   if (key === windowKey) return;
   windowKey = key;
+  windowRect = rect;
   if (engine) engine.setRect(rect);
   player.set({ windowed: !!rect });
 }
@@ -494,7 +625,8 @@ export function setSpeed(rate: number): number {
 export function togglePause(): void {
   if (!engine) return;
   lastProgressAt = Date.now();
-  if (player.get().status === 'paused') engine.play();
+  if (reloadFrom !== null) load(reloadFrom || undefined);
+  else if (player.get().status === 'paused') engine.play();
   else engine.pause();
 }
 
@@ -511,7 +643,7 @@ const SCRUB_STEPS = [10, 10, 10, 30, 30, 30, 60, 60, 60, 60, 120, 120, 120, 120,
 
 function scrubbable(): boolean {
   const st = player.get();
-  return !!engine && !!st.target && st.target.kind !== 'live' && engine.duration() > 0;
+  return !!engine && !!st.target && st.target.kind !== 'live' && videoDuration() > 0;
 }
 
 /** Moves the scrub target one step back (-1) or forward (1); steps grow while the key is held. */
@@ -522,19 +654,22 @@ export function scrubStep(dir: 1 | -1): void {
   lastScrubKeyAt = now;
   const step = SCRUB_STEPS[Math.min(scrubRun, SCRUB_STEPS.length - 1)];
   const st = player.get();
-  const from = st.scrub !== null ? st.scrub : engine!.time();
+  const from = st.scrub !== null ? st.scrub : videoTime();
   scrubSet(from + dir * step);
 }
 
 /** Jumps the scrub target to a fraction of the duration (number keys: 0 = start, 5 = half). */
 export function scrubToFraction(f: number): void {
   if (!scrubbable()) return;
-  scrubSet(engine!.duration() * f);
+  scrubSet(videoDuration() * f);
 }
 
 function scrubSet(t: number): void {
-  const dur = engine!.duration();
-  player.set({ scrub: Math.max(0, Math.min(dur - 3, t)) });
+  const { target } = player.get();
+  let max = videoDuration() - 3;
+  // A programme still on: up to what has been broadcast.
+  if (target && target.kind === 'catchup') max = Math.min(max, (Date.now() - target.programme.start) / 1000 - 60);
+  player.set({ scrub: Math.max(0, Math.min(max, t)) });
   clearTimeout(scrubTimer);
   scrubTimer = setTimeout(commitScrub, 1000);
 }
@@ -558,11 +693,7 @@ export function cancelScrub(): boolean {
 
 export function seekBy(seconds: number): void {
   if (!engine || !player.get().target || player.get().target!.kind === 'live') return;
-  const t = Math.max(0, Math.min(engine.duration() - 2, engine.time() + seconds));
-  loadStart = 0;
-  lastProgressAt = seekedAt = Date.now();
-  engine.seek(t);
-  player.set({ time: t });
+  seekTo(Math.max(0, Math.min(videoDuration() - 2, videoTime() + seconds)));
 }
 
 export function seekTo(seconds: number): void {
@@ -570,6 +701,11 @@ export function seekTo(seconds: number): void {
   // From here on the user's choice counts, not where the video was started.
   loadStart = 0;
   lastProgressAt = seekedAt = Date.now();
+  const { target } = player.get();
+  if (target && target.kind === 'catchup') {
+    load(seconds);
+    return;
+  }
   engine.seek(seconds);
   player.set({ time: seconds });
 }
@@ -580,13 +716,10 @@ export function retry(): void {
 }
 
 export function nextEpisode(dir = 1): boolean {
-  const st = player.get();
-  if (!st.target || st.target.kind !== 'episode') return false;
-  const list = st.target.episodes;
-  const i = list.findIndex((e) => e.key === (st.target as { episode: Episode }).episode.key);
-  const next = list[i + dir];
-  if (!next) return false;
-  play({ kind: 'episode', series: st.target.series, episode: next, episodes: list });
+  const { target } = player.get();
+  const next = followingEpisode(dir);
+  if (!next || !target || target.kind !== 'episode') return false;
+  play({ kind: 'episode', series: target.series, episode: next, episodes: target.episodes });
   return true;
 }
 
@@ -621,7 +754,28 @@ export function zap(dir: number): Channel | null {
 
 function openZapped() {
   const target = zapTarget;
-  if (target) play(target, { windowed: null, zapped: true });
+  // Back may have moved the picture to the preview window meanwhile.
+  if (target) play(target, { windowed: windowRect, zapped: true });
+}
+
+/** Back to the channel watched before this one; pressed again, it returns. Null when there is none. */
+export function recallChannel(): Channel | null {
+  const { target } = player.get();
+  if (!target || target.kind !== 'live') return null;
+  for (const h of user.get().data.history) {
+    if (h.kind !== 'live' || h.key === target.channel.key) continue;
+    const ch = itemByKey(h.key);
+    if (!ch || ch.kind !== 'live' || isItemLocked(ch)) continue;
+    // Up and down then go through its own category, when it isn't in the list being watched.
+    let list = target.list;
+    if (!list.some((c) => c.key === ch.key)) {
+      const view = viewOfItem(ch);
+      list = view ? (itemsInView(view) as Channel[]) : [ch];
+    }
+    play({ kind: 'live', channel: ch, list }, { windowed: null });
+    return ch;
+  }
+  return null;
 }
 
 export function selectAudio(index: number): void {
@@ -652,7 +806,7 @@ export function applySettings(before: ProfileSettings): void {
     if (now.subtitlesAuto) engine.selectText(-1); // so the language is looked up again
   }
   if (changed('buffer')) biggerBuffer.clear();
-  if (changed('buffer', 'playerEngine', 'videoSurface') || (changed('liveFormat') && target.kind === 'live')) {
+  if (changed('buffer', 'playerEngine', 'videoSurface') || (changed('liveFormat') && (target.kind === 'live' || target.kind === 'catchup'))) {
     const from = position();
     getEngine().setRect(null);
     triedAltFormat = false;
@@ -677,17 +831,19 @@ document.addEventListener('visibilitychange', () => {
     // Neither a reconnect nor a channel change may start the stream in the background.
     clearTimeout(reconnectTimer);
     clearTimeout(zapTimer);
+    const { status } = player.get();
     if (player.get().target!.kind === 'live') engine.stop();
-    else if (['playing', 'paused', 'error'].indexOf(player.get().status) >= 0) engine.pause();
+    else if (status === 'ended' || (status === 'error' && engine.closeInBackground)) return;
+    else if (!engine.closeInBackground && ['playing', 'paused', 'error'].indexOf(status) >= 0) engine.pause();
     else {
       // Still loading: pausing does nothing yet, and it would start playing in the background.
       reloadFrom = position() || 0;
+      reloadOnPlay = status === 'paused';
       engine.stop();
+      if (reloadOnPlay) player.set({ status: 'paused' });
     }
   } else if (reloadFrom !== null) {
-    const from = reloadFrom;
-    reloadFrom = null;
-    load(from || undefined);
+    if (!reloadOnPlay) load(reloadFrom || undefined);
   } else if (player.get().target!.kind === 'live') {
     if (zapTarget) openZapped();
     else load();

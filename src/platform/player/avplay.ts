@@ -2,7 +2,7 @@
 // Docs: https://developer.samsung.com/smarttv/develop/api-references/samsung-product-api-references/avplay-api.html
 
 import { languageName } from '@/core/languages';
-import type { LoadOptions, PlayerEngine, PlayerEvents, Rect, Track } from './types';
+import type { LoadOptions, PlayerEngine, PlayerEvents, Rect, StreamInfo, Track } from './types';
 
 declare const webapis: any;
 
@@ -39,6 +39,7 @@ export class AvPlayEngine implements PlayerEngine {
    */
   static minimalSurface = true;
   readonly name = 'AVPlay';
+  readonly closeInBackground = true;
   private av = webapis.avplay;
   private obj: HTMLObjectElement;
   /** Counts loads: a delayed resume retry must not seek a stream that replaced this one. */
@@ -360,6 +361,34 @@ export class AvPlayEngine implements PlayerEngine {
 
   currentText() {
     return this.text;
+  }
+
+  info(): StreamInfo {
+    const out: StreamInfo = {};
+    const n = (v: unknown) => (Number(v) > 0 ? Number(v) : undefined);
+    try {
+      for (const s of this.av.getCurrentStreamInfo() as Array<{ type: string; extra_info: unknown }>) {
+        const raw = typeof s.extra_info === 'string' ? JSON.parse(s.extra_info) : s.extra_info || {};
+        // Key names change case from one firmware to another.
+        const x: Record<string, unknown> = {};
+        for (const k in raw) x[k.toLowerCase()] = raw[k];
+        const codec = String(x.fourcc || x.codec || '').trim() || undefined;
+        if (s.type === 'VIDEO') {
+          out.video = codec;
+          out.width = n(x.width);
+          out.height = n(x.height);
+          out.bitrate = n(x.bit_rate || x.bitrate);
+        } else if (s.type === 'AUDIO') out.audio = codec;
+      }
+    } catch {
+      /* not known (yet) */
+    }
+    try {
+      out.bandwidth = n(this.av.getStreamingProperty('CURRENT_BANDWIDTH'));
+    } catch {
+      /* not for this kind of stream */
+    }
+    return out;
   }
 
   /**

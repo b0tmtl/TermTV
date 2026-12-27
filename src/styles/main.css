@@ -295,6 +295,11 @@ html.tv .card .art { transition: none; }
    of removed layers can stay on screen over AVPlay's video (the "white dot"). Fixed sizes instead. */
 .player-ui .status { position: absolute; left: 50%; top: 50%; width: 760px; margin-left: -380px; margin-top: -70px; box-sizing: border-box; background: rgba(0, 0, 0, .75); padding: 24px 40px; border-radius: 12px; font-size: 28px; color: #fff; text-align: center; }
 .player-ui .zap { position: absolute; right: 70px; top: 120px; font-size: 64px; color: #fff; background: rgba(0, 0, 0, .7); padding: 10px 30px; border-radius: 10px; font-weight: 700; }
+.player-ui .stream-info { position: absolute; left: 70px; top: 170px; width: 620px; box-sizing: border-box; background: rgba(0, 0, 0, .75); color: #fff; padding: 18px 26px; border-radius: 10px; font-size: 21px; line-height: 1.6; }
+.player-ui .stream-info > div { display: flex; }
+.player-ui .stream-info .k { width: 270px; flex: none; color: #c7d2e0; }
+.player-ui .next-up { position: absolute; right: 70px; bottom: 300px; width: 560px; box-sizing: border-box; background: rgba(0, 0, 0, .85); color: #fff; padding: 22px 28px; border-radius: 12px; font-size: 24px; }
+.player-ui .next-up .h { font-size: 28px; font-weight: 700; margin-bottom: 6px; }
 .spinner { display: inline-block; width: 46px; height: 46px; border: 5px solid rgba(255, 255, 255, .25); border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; vertical-align: middle; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .subs { position: absolute; left: 10%; right: 10%; text-align: center; white-space: pre-line; pointer-events: none; z-index: 5; line-height: 1.3; }

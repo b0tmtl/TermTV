@@ -70,8 +70,12 @@ export interface Channel extends BaseItem {
   epgId?: string;
   /** Direct URL for M3U; for Xtream the URL is built at play time. */
   url?: string;
-  /** Xtream: catch-up available. */
+  /** Catch-up available: the provider keeps past programmes. */
   archive?: boolean;
+  /** Days of catch-up, when known. */
+  archiveDays?: number;
+  /** M3U: "type|template" of the catch-up address (see core/catchup.ts). */
+  catchup?: string;
 }
 
 export interface Movie extends BaseItem {

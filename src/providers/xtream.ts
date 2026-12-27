@@ -2,6 +2,7 @@
 
 import type { Category, Channel, Episode, MediaKind, Movie, MovieDetails, Programme, Series, SeriesDetails, XtreamSourceConfig } from '@/core/models';
 import { itemKey } from '@/core/models';
+import { serverTime } from '@/core/catchup';
 import { getJson } from '@/platform/http';
 
 export type Fetcher = <T>(url: string) => Promise<T>;
@@ -13,6 +14,8 @@ export interface XtreamAccount {
   activeConnections?: number;
   isTrial?: boolean;
   serverTimezone?: string;
+  /** Minutes the server's clock is ahead of UTC. */
+  serverOffsetMin?: number;
 }
 
 export interface XtreamLibrary {
@@ -20,6 +23,8 @@ export interface XtreamLibrary {
   live: Channel[];
   movies: Movie[];
   series: Series[];
+  /** Sections the server didn't answer for (empty above). */
+  failed?: MediaKind[];
 }
 
 /** Turns whatever the user typed into a clean server base URL: adds http://, strips paths. */
@@ -165,18 +170,39 @@ export class XtreamClient {
       activeConnections: num(ui.active_cons),
       isTrial: str(ui.is_trial) === '1',
       serverTimezone: res.server_info ? str(res.server_info.timezone) : undefined,
+      serverOffsetMin: res.server_info ? offsetOf(res.server_info) : undefined,
     };
   }
 
+  /** Loads the three sections. One that fails (twice) is listed in `failed`; all of them: throws. */
   async loadLibrary(sourceId: string): Promise<XtreamLibrary> {
-    const [lc, vc, sc, live, vod, series] = await Promise.all([
-      this.fetcher<any[]>(this.api({ action: 'get_live_categories' })),
-      this.fetcher<any[]>(this.api({ action: 'get_vod_categories' })),
-      this.fetcher<any[]>(this.api({ action: 'get_series_categories' })),
-      this.fetcher<any[]>(this.api({ action: 'get_live_streams' })),
-      this.fetcher<any[]>(this.api({ action: 'get_vod_streams' })),
-      this.fetcher<any[]>(this.api({ action: 'get_series' })),
-    ]);
+    const section = (cats: string, items: string) =>
+      Promise.all([this.fetcher<any[]>(this.api({ action: cats })), this.fetcher<any[]>(this.api({ action: items }))]);
+    const actions: Record<MediaKind, [string, string]> = {
+      live: ['get_live_categories', 'get_live_streams'],
+      movie: ['get_vod_categories', 'get_vod_streams'],
+      series: ['get_series_categories', 'get_series'],
+    };
+    const kinds: MediaKind[] = ['live', 'movie', 'series'];
+    const errors: unknown[] = [];
+    let failed: MediaKind[] = [];
+    const got = {} as Record<MediaKind, any[][]>;
+    const load = async (kind: MediaKind) => {
+      try {
+        got[kind] = await section(actions[kind][0], actions[kind][1]);
+      } catch (e) {
+        errors.push(e);
+        got[kind] = [[], []];
+        failed.push(kind);
+      }
+    };
+    await Promise.all(kinds.map(load));
+    if (failed.length === 3) throw errors[0];
+    // Some servers refuse several requests at once: the missing ones again, one by one.
+    const again = failed;
+    failed = [];
+    for (const kind of again) await load(kind);
+    const [[lc, live], [vc, vod], [sc, series]] = kinds.map((k) => got[k]);
     const categories: Category[] = [];
     const known = new Set<string>();
     const addCats = (list: any[], kind: MediaKind) => {
@@ -214,6 +240,7 @@ export class XtreamClient {
       number: num(s.num),
       epgId: str(s.epg_channel_id) || undefined,
       archive: Number(s.tv_archive) === 1,
+      archiveDays: Number(s.tv_archive) === 1 ? num(s.tv_archive_duration) : undefined,
     }));
     const movieItems: Movie[] = (Array.isArray(vod) ? vod : []).map((s, i) => ({
       key: itemKey(sourceId, 'movie', s.stream_id),
@@ -243,7 +270,7 @@ export class XtreamClient {
       year: num(s.year) || yearOf(s.releaseDate) || yearOf(s.release_date),
       plot: str(s.plot) || undefined,
     }));
-    return { categories, live: liveItems, movies: movieItems, series: seriesItems };
+    return { categories, live: liveItems, movies: movieItems, series: seriesItems, failed: failed.length ? failed : undefined };
   }
 
   async movieDetails(movie: Movie): Promise<MovieDetails> {
@@ -296,6 +323,22 @@ export class XtreamClient {
       .filter((p) => p.start && p.end && p.title);
   }
 
+  /** The channel's whole guide, past programmes included; `archive` = can be played again. */
+  async archiveEpg(channel: Channel): Promise<Array<Programme & { archive: boolean }>> {
+    const res = await this.fetcher<any>(this.api({ action: 'get_simple_data_table', stream_id: channel.providerId }));
+    const list: any[] = (res && res.epg_listings) || [];
+    return list
+      .map((p) => ({
+        channelEpgId: channel.epgId || channel.key,
+        start: secToMs(p.start_timestamp) || 0,
+        end: secToMs(p.stop_timestamp) || 0,
+        title: decodeBase64Text(str(p.title)),
+        desc: decodeBase64Text(str(p.description)) || undefined,
+        archive: Number(p.has_archive) === 1,
+      }))
+      .filter((p) => p.start && p.end > p.start && p.title);
+  }
+
   xmltvUrl(): string {
     return `${this.base}/xmltv.php?username=${encodeURIComponent(this.config.username)}&password=${encodeURIComponent(this.config.password)}`;
   }
@@ -312,13 +355,18 @@ export class XtreamClient {
     return `${this.base}/series/${enc(this.config.username)}/${enc(this.config.password)}/${ep.providerId}.${ep.ext || 'mp4'}`;
   }
 
-  /** Catch-up (timeshift) URL for a past programme. */
-  catchupUrl(channel: Channel, start: number, durationMin: number): string {
-    const d = new Date(start);
-    const p = (n: number) => (n < 10 ? '0' : '') + n;
-    const ts = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}:${p(d.getHours())}-${p(d.getMinutes())}`;
-    return `${this.base}/timeshift/${enc(this.config.username)}/${enc(this.config.password)}/${Math.ceil(durationMin)}/${ts}/${channel.providerId}.ts`;
+  /** Catch-up (timeshift) URL for a past programme; the time in it is the server's, not the TV's. */
+  catchupUrl(channel: Channel, start: number, durationMin: number, format: 'ts' | 'm3u8' = 'ts', account?: XtreamAccount): string {
+    const at = serverTime(start, account && account.serverTimezone, account && account.serverOffsetMin);
+    return `${this.base}/timeshift/${enc(this.config.username)}/${enc(this.config.password)}/${Math.max(1, Math.ceil(durationMin))}/${at}/${channel.providerId}.${format}`;
   }
+}
+
+/** Minutes the server's clock is ahead of UTC, from its two notations of "now". */
+function offsetOf(info: any): number | undefined {
+  const local = Date.parse(str(info.time_now).replace(' ', 'T') + 'Z');
+  const utc = secToMs(info.timestamp_now);
+  return local && utc ? Math.round((local - utc) / 900000) * 15 : undefined;
 }
 
 function enc(s: string): string {

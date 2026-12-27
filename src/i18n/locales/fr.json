@@ -114,7 +114,8 @@
     "backupN": "URL secours {n}",
     "backupPlaylistPlaceholder": "Facultatif : une autre adresse de la même liste",
     "backupHint": "Essayées dans l'ordre quand l'adresse principale ne répond pas. Jusqu'à {n}. Laissez vide pour la retirer.",
-    "backupMax": "{n} adresses de secours au maximum"
+    "backupMax": "{n} adresses de secours au maximum",
+    "partial": "Pas de réponse pour : {sections}. Les titres précédents sont gardés ; réessayez plus tard."
   },
   "progress": {
     "start": "Démarrage…",
@@ -310,7 +311,7 @@
     "off": "Désactivés",
     "nextEpisode": "Épisode suivant",
     "channels": "Chaînes",
-    "liveHints": "▲ ▼ changer de chaîne · ◀ / OK liste des chaînes · 0-9 numéro de chaîne",
+    "liveHints": "▲ ▼ changer de chaîne · ◀ / OK liste des chaînes · ▶ dernière chaîne · 0-9 numéro",
     "aspect": {
       "fit": "Ajuster",
       "fill": "Remplir",
@@ -323,7 +324,10 @@
     "speedFallback": "{asked} n'est pas disponible pour ce flux avec le lecteur Samsung : lecture à {used}. Toutes les vitesses fonctionnent avec le lecteur HTML5 (Paramètres → Lecteur).",
     "loadingPercent": "Chargement {n} %",
     "settings": "Paramètres",
-    "settingsHint": "Les changements s'appliquent quand vous fermez ce panneau avec Retour."
+    "settingsHint": "Les changements s'appliquent quand vous fermez ce panneau avec Retour.",
+    "noRecall": "Aucune autre chaîne regardée",
+    "nextIn": "Épisode suivant dans {n} s",
+    "playNow": "Lire"
   },
   "search": {
     "placeholder": "Tapez pour chercher…",
@@ -523,5 +527,32 @@
     "marked": "{name} marqué comme vu",
     "unmarked": "{name} marqué comme non vu",
     "episodeHint": "Options (jaune) sur un épisode : marquer comme vu"
+  },
+  "catchup": {
+    "title": "Replay TV",
+    "loading": "Chargement des programmes passés…",
+    "none": "Aucun programme passé disponible pour cette chaîne"
+  },
+  "sleep": {
+    "title": "Minuterie d'arrêt",
+    "desc": "Arrête la vidéo après ce délai",
+    "minutes": "{n} min",
+    "left": "encore {n} min",
+    "soon": "La vidéo s'arrête dans 1 minute",
+    "keep": "Continuer à regarder",
+    "more": "30 minutes de plus"
+  },
+  "info": {
+    "title": "Infos du flux",
+    "desc": "Aussi avec la touche Info. Attentes de données qui augmentent : réseau ou fournisseur. Image figée sans attente : la TV peine à lire ce fichier.",
+    "player": "Lecteur",
+    "video": "Vidéo",
+    "audio": "Audio",
+    "bitrate": "Débit du flux",
+    "bandwidth": "Vitesse de connexion",
+    "buffer": "Mémoire tampon",
+    "dropped": "Images perdues",
+    "waits": "Attentes de données",
+    "reloads": "Reconnexions"
   }
 }

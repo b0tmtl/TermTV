@@ -114,7 +114,8 @@
     "backupN": "Fallback URL {n}",
     "backupPlaylistPlaceholder": "Optional: another URL of the same playlist",
     "backupHint": "Tried in order when the main URL does not answer. Up to {n}. Leave empty to remove it.",
-    "backupMax": "{n} fallback URLs at most"
+    "backupMax": "{n} fallback URLs at most",
+    "partial": "No answer for: {sections}. The previous titles are kept; try again later."
   },
   "progress": {
     "start": "Starting…",
@@ -310,7 +311,7 @@
     "off": "Off",
     "nextEpisode": "Next episode",
     "channels": "Channels",
-    "liveHints": "▲ ▼ change channel · ◀ / OK channel list · 0-9 channel number",
+    "liveHints": "▲ ▼ change channel · ◀ / OK channel list · ▶ last channel · 0-9 channel number",
     "aspect": {
       "fit": "Fit",
       "fill": "Fill",
@@ -323,7 +324,10 @@
     "speedFallback": "{asked} isn't available for this stream with the Samsung player: playing at {used}. Every speed works with the HTML5 player (Settings → Player).",
     "loadingPercent": "Loading {n}%",
     "settings": "Settings",
-    "settingsHint": "Changes apply when you close this panel with Back."
+    "settingsHint": "Changes apply when you close this panel with Back.",
+    "noRecall": "No other channel watched yet",
+    "nextIn": "Next episode in {n} s",
+    "playNow": "Play now"
   },
   "search": {
     "placeholder": "Type to search…",
@@ -523,5 +527,32 @@
     "marked": "{name} marked as watched",
     "unmarked": "{name} marked as not watched",
     "episodeHint": "Options (yellow) on an episode: mark as watched"
+  },
+  "catchup": {
+    "title": "Catch-up TV",
+    "loading": "Loading past programmes…",
+    "none": "No past programme available for this channel"
+  },
+  "sleep": {
+    "title": "Sleep timer",
+    "desc": "Stops the video after this time",
+    "minutes": "{n} min",
+    "left": "{n} min left",
+    "soon": "The video stops in 1 minute",
+    "keep": "Keep watching",
+    "more": "30 more minutes"
+  },
+  "info": {
+    "title": "Stream info",
+    "desc": "Also with the Info button. Waits for data that go up: the network or the provider. A frozen picture without waits: the TV struggles with this file.",
+    "player": "Player",
+    "video": "Video",
+    "audio": "Audio",
+    "bitrate": "Stream bitrate",
+    "bandwidth": "Connection speed",
+    "buffer": "Buffer",
+    "dropped": "Dropped frames",
+    "waits": "Waits for data",
+    "reloads": "Reconnections"
   }
 }

@@ -68,7 +68,7 @@ export function SettingsScreen({ section }: { section?: string }) {
   );
 }
 
-function Setting({ label, desc, extra, value, onEnter }: { label: string; desc?: string; extra?: ComponentChildren; value?: ComponentChildren; onEnter?: () => void }) {
+export function Setting({ label, desc, extra, value, onEnter }: { label: string; desc?: string; extra?: ComponentChildren; value?: ComponentChildren; onEnter?: () => void }) {
   return (
     <div class="setting" {...focusable({ onEnter })}>
       <span class="l">
@@ -81,11 +81,11 @@ function Setting({ label, desc, extra, value, onEnter }: { label: string; desc?:
   );
 }
 
-function Toggle({ on }: { on: boolean }) {
+export function Toggle({ on }: { on: boolean }) {
   return <span class={'toggle' + (on ? ' on' : '')} />;
 }
 
-function choose<T extends string | number>(title: string, options: Array<{ value: T; label: string }>, current: T, set: (v: T) => void) {
+export function choose<T extends string | number>(title: string, options: Array<{ value: T; label: string }>, current: T, set: (v: T) => void) {
   showMenu(
     title,
     options.map((o) => ({ label: o.label, checked: o.value === current, onSelect: () => set(o.value) })),

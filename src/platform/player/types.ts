@@ -31,8 +31,26 @@ export interface LoadOptions {
   bufferSeconds?: number;
 }
 
+/** What is being played, for the "stream info" panel. Everything the engine doesn't know is absent. */
+export interface StreamInfo {
+  width?: number;
+  height?: number;
+  video?: string;
+  audio?: string;
+  /** Bits per second the stream needs. */
+  bitrate?: number;
+  /** Bits per second the connection delivers. */
+  bandwidth?: number;
+  /** Seconds already downloaded ahead. */
+  buffered?: number;
+  droppedFrames?: number;
+}
+
 export interface PlayerEngine {
   readonly name: string;
+  /** The TV may take the decoder away while the app is in the background: close, then open again. */
+  readonly closeInBackground?: boolean;
+  info?(): StreamInfo;
   load(url: string, opts: LoadOptions): Promise<void>;
   play(): void;
   pause(): void;

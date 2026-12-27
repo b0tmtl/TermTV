@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Glyph } from '@/ui/Glyph';
 import { LoadingDots } from '@/ui/LoadingDots';
-import { dismissTopDialog, toast } from '@/ui/ui-state';
+import { dismissTopDialog, hasDialog, toast } from '@/ui/ui-state';
 import type { Channel } from '@/core/models';
 import { cleanTitle, splitYear } from '@/core/normalize';
-import { formatDuration, formatTime, t } from '@/i18n';
+import { formatDate, formatDuration, formatTime, t } from '@/i18n';
 import { focusById, focusable, focused } from '@/navigation/focus';
 import { back } from '@/navigation/router';
 import type { KeyInfo } from '@/platform/tv';
 import { nowNext } from '@/state/library';
-import { SPEEDS, cancelScrub, commitScrub, nextEpisode, play, player, retry, scrubStep, scrubToFraction, selectAudio, setSpeed, selectText, setAspect, setWindow, stop, togglePause, zap } from '@/state/player';
+import { SPEEDS, cancelNext, cancelScrub, commitScrub, nextEpisode, play, player, recallChannel, retry, scrubStep, scrubToFraction, selectAudio, setSpeed, selectText, setAspect, setWindow, stop, toggleInfo, togglePause, zap } from '@/state/player';
 import { useStore } from '@/state/store';
 import type { FocusHandlers } from '@/navigation/focus';
 import { isFavorite, user } from '@/state/user';
@@ -18,6 +18,7 @@ import { showMenu } from '@/ui/Dialog';
 import { favoriteToggle, unlockIfNeeded } from '@/ui/actions';
 import { Icon } from '@/ui/icons';
 import { VGrid } from '@/ui/VGrid';
+import { NextUp, StreamInfoPanel, inNextUp } from './PlayerOverlays';
 import { openPlayerSettings } from './PlayerSettings';
 
 const HIDE_AFTER = 5000;
@@ -26,7 +27,7 @@ export function PlayerScreen() {
   // Not the time: it changes several times a second, and only the seek bar shows it (VodBar).
   const st = useStore(player, (s) => ({
     target: s.target, status: s.status, subtitle: s.subtitle, error: s.error, audio: s.audio, text: s.text, audioIndex: s.audioIndex,
-    textIndex: s.textIndex, reconnecting: s.reconnecting, serverNote: s.serverNote, speed: s.speed, aspect: s.aspect, engine: s.engine,
+    textIndex: s.textIndex, reconnecting: s.reconnecting, serverNote: s.serverNote, speed: s.speed, aspect: s.aspect, engine: s.engine, info: s.info,
   }));
   // Once the video plays, repaint the overlay once: TVs can leave stale pieces of what was drawn
   // over the video plane (the loading indicator) on screen.
@@ -70,28 +71,33 @@ export function PlayerScreen() {
   // The focused button or channel went away with its panel: the player itself takes the keys, or
   // the next arrow press would only find a new element to focus.
   useEffect(() => {
-    if (!focused()) focusById('pc:root');
-  }, [controls, panel]);
+    if (st.status === 'error' && !panel && !hasDialog()) focusById('pc:retry');
+    else if (!focused()) focusById('nu:play') || (controls && !live && focusById('pc:seek')) || focusById('pc:root');
+  }, [controls, panel, st.status]);
 
-  const showControls = (focusId?: string) => {
-    setControls(true);
+  const hideLater = () => {
     clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
       if (player.get().status === 'playing') setControls(false);
     }, HIDE_AFTER);
+  };
+
+  const showControls = (focusId?: string) => {
+    setControls(true);
+    hideLater();
     if (focusId) setTimeout(() => focusById(focusId), 20);
   };
 
   useEffect(() => {
     showControls(live ? undefined : 'pc:seek');
     return () => clearTimeout(hideTimer.current);
-  }, [target && (target.kind === 'live' ? target.channel.key : target.kind === 'movie' ? target.movie.key : target.episode.key)]);
+  }, [target && (target.kind === 'episode' ? target.episode.key : target.kind === 'movie' ? target.movie.key : target.channel.key)]);
 
   useEffect(() => {
     if (st.status === 'paused' || st.status === 'error') {
       setControls(true);
       clearTimeout(hideTimer.current);
-    }
+    } else if (st.status === 'playing') hideLater(); // it took a while to start, or was paused
   }, [st.status]);
 
   if (!target) return null;
@@ -111,6 +117,12 @@ export function PlayerScreen() {
     await play({ kind: 'live', channel: ch, list }, { windowed: null });
     setPanel(false);
     showControls();
+  };
+
+  const recall = (): boolean => {
+    if (!recallChannel()) toast(t('player.noRecall'));
+    showControls();
+    return true;
   };
 
   const trackMenu = () => {
@@ -155,8 +167,10 @@ export function PlayerScreen() {
       if (k.key === 'enter') zapToNumber(digits);
       return true;
     }
+    if (inNextUp() && ['up', 'down', 'left', 'right', 'enter'].indexOf(k.key) >= 0) return false;
     switch (k.key) {
       case 'back':
+        if (cancelNext()) return true;
         if (cancelScrub()) return showControls('pc:seek'), true;
         if (controls && st.status === 'playing' && !live) {
           setControls(false);
@@ -194,10 +208,14 @@ export function PlayerScreen() {
         }
         if (!controls) return scrubStep(-1), showControls('pc:seek'), true;
         return false;
+      case 'recall':
+        return live ? recall() : false;
       case 'right':
+        if (live) return recall();
         if (!live && !controls) return scrubStep(1), showControls('pc:seek'), true;
         return false;
       case 'enter':
+        if (st.status === 'error') return retry(), showControls(), true;
         if (live) {
           if (!controls) return showControls(), true;
           setPanel(true);
@@ -224,7 +242,7 @@ export function PlayerScreen() {
         stop();
         return true;
       case 'info':
-        return controls ? setControls(false) : showControls(), true;
+        return toggleInfo(), true;
       case 'yellow':
         return trackMenu(), true;
       case 'blue':
@@ -232,7 +250,7 @@ export function PlayerScreen() {
       case 'green':
         return cycleAspect(), true;
       case 'red':
-        if (target.kind === 'live') return favoriteToggle(target.channel), true;
+        if (target.kind === 'live' || target.kind === 'catchup') return favoriteToggle(target.channel), true;
         if (target.kind === 'movie') return favoriteToggle(target.movie), true;
         return favoriteToggle(target.series), true;
       default:
@@ -257,13 +275,17 @@ export function PlayerScreen() {
       right = formatTime(nn.now.end, settings.clock24h);
     }
     if (nn.next) sub += `   ·   ${t('live.next')}: ${formatTime(nn.next.start, settings.clock24h)} ${nn.next.title}`;
+  } else if (target.kind === 'catchup') {
+    const p = target.programme;
+    title = p.title;
+    sub = `${cleanTitle(target.channel.name)}   ·   ${formatDate(p.start)} ${formatTime(p.start, settings.clock24h)} – ${formatTime(p.end, settings.clock24h)}`;
   } else {
     title = target.kind === 'movie' ? splitYear(cleanTitle(target.movie.name)).title : cleanTitle(target.series.name);
     sub = target.kind === 'episode' ? `S${target.episode.season} · E${target.episode.episode}  ${target.episode.title}` : '';
   }
 
   const subsClass = `subs ${settings.subtitles.position} ${settings.subtitles.size} ${settings.subtitles.background}`;
-  const fav = target.kind === 'live' ? isFavorite(target.channel.key) : target.kind === 'movie' ? isFavorite(target.movie.key) : isFavorite(target.series.key);
+  const fav = target.kind === 'live' || target.kind === 'catchup' ? isFavorite(target.channel.key) : target.kind === 'movie' ? isFavorite(target.movie.key) : isFavorite(target.series.key);
 
   return (
     // The root takes focus when nothing else can (live TV has no buttons), so keys always arrive.
@@ -295,6 +317,8 @@ export function PlayerScreen() {
         </div>
       )}
       {digits && <div class="zap">{digits}</div>}
+      {st.info && <StreamInfoPanel />}
+      <NextUp />
       {controls && (
         <>
           <div class="top">

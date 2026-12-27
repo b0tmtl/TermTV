@@ -6,7 +6,7 @@ const h = vi.hoisted(() => {
   (globalThis as any).document = doc;
   const engine = { events: null as any, loads: [] as string[], starts: [] as number[], buffers: [] as number[], text: -1, tracks: [] as any[], speeds: [] as number[], stops: 0, pos: 0, dur: 100 };
   const settings: any = { playerEngine: 'html5', liveFormat: 'ts', autoplayNext: true, buffer: 'auto' };
-  return { settings, doc, engine, locked: new Set<string>(), history: [] as string[], resume: [] as unknown[] };
+  return { settings, doc, engine, locked: new Set<string>(), history: [] as string[], watched: [] as any[], closeInBackground: false, resume: [] as unknown[] };
 });
 
 vi.mock('@/platform/player/avplay', () => ({ avplayAvailable: () => false, AvPlayEngine: class {} }));
@@ -14,6 +14,7 @@ vi.mock('@/platform/player/exoplayer', () => ({ exoAvailable: () => false, ExoEn
 vi.mock('@/platform/player/html5', () => ({
   Html5Engine: class {
     name = 'fake';
+    get closeInBackground() { return h.closeInBackground; }
     constructor(ev: unknown) { h.engine.events = ev; }
     audioTracks() { return []; } textTracks() { return h.engine.tracks; } currentAudio() { return -1; } currentText() { return h.engine.text; } selectText(i: number) { h.engine.text = i; }
     load(url: string, o: { startAt?: number; bufferSeconds: number }) { h.engine.buffers.push(o.bufferSeconds); h.engine.text = -1; h.engine.loads.push(url); h.engine.starts.push(o.startAt || 0); h.engine.events.status('loading'); return Promise.resolve(); }
@@ -27,14 +28,16 @@ vi.mock('@/platform/player/html5', () => ({
 vi.mock('@/platform/tv', () => ({ setScreenSaver: () => {} }));
 vi.mock('@/state/library', () => ({
   streamUrl: (i: { key: string }) => i.key, episodeUrl: (_s: unknown, e: { key: string }) => e.key, playableUrl: (u: string) => u,
+  catchupUrl: (c: { key: string }, start: number, end: number) => `${c.key}/timeshift/${start / 1000}-${end / 1000}`,
+  itemByKey: (k: string) => ({ key: k, kind: 'live', sourceId: 's' }), viewOfItem: () => undefined, itemsInView: () => [],
   sourceServers: () => [], switchServer: () => null, isItemLocked: (i: { key: string }) => h.locked.has(i.key),
 }));
 vi.mock('@/state/user', () => ({
   BUFFER_SECONDS: { auto: 0, max: 20 }, recordHistory: (e: { key: string }) => h.history.push(e.key), saveResume: (...a: unknown[]) => h.resume.push(a),
-  user: { get: () => ({ data: { settings: h.settings } }) },
+  user: { get: () => ({ data: { settings: h.settings, history: h.watched } }) },
 }));
 
-import { applySettings, play, player, retry, selectText, seekTo, setAspect, setSpeed, stop, zap } from '@/state/player';
+import { applySettings, cancelNext, play, playbackInfo, player, recallChannel, retry, selectText, seekTo, setAspect, setSpeed, stop, togglePause, zap } from '@/state/player';
 
 const list = ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key, sourceId: 's' })) as any[];
 const live = (i: number) => play({ kind: 'live', channel: list[i], list });
@@ -382,4 +385,139 @@ describe('settings changed while watching', () => {
     expect(h.engine.loads).toEqual([]);
     Object.assign(h.settings, { liveFormat: 'ts', autoplayNext: true });
   });
+});
+
+describe('next episode', () => {
+  const eps = [1, 2].map((n) => ({ key: 'e' + n, season: 1, episode: n, title: '' })) as any[];
+  const start = () => {
+    h.engine.dur = 1000;
+    play({ kind: 'episode', series: { key: 'x', sourceId: 's' } as any, episode: eps[0], episodes: eps });
+    h.engine.events.status('playing');
+    h.engine.events.time(900);
+    h.engine.events.time(901);
+  };
+  const at = (t: number) => ((h.engine.pos = t), h.engine.events.time(t));
+  const episode = () => (player.get().target as any)?.episode.key;
+
+  it('is announced for the last 10 seconds, then starts', () => {
+    start();
+    expect(player.get().nextIn).toBeNull();
+    at(991.5);
+    expect(player.get().nextIn).toBe(9);
+    h.engine.events.status('ended');
+    expect(episode()).toBe('e2');
+    expect(player.get().nextIn).toBeNull();
+  });
+
+  it('can be cancelled: the episode plays to its end and the player closes', () => {
+    start();
+    at(992);
+    expect(cancelNext()).toBe(true);
+    at(993);
+    expect(player.get().nextIn).toBeNull();
+    h.engine.events.status('ended');
+    expect(player.get().target).toBeNull();
+  });
+
+  it('counts down after an end that came early, but not in the background', () => {
+    start();
+    at(960);
+    h.engine.events.status('ended');
+    expect(player.get().nextIn).toBe(10);
+    vi.advanceTimersByTime(4000);
+    expect(player.get().nextIn).toBe(6);
+    h.doc.hidden = true;
+    vi.advanceTimersByTime(60000);
+    expect(episode()).toBe('e1');
+    h.doc.hidden = false;
+    vi.advanceTimersByTime(6000);
+    expect(episode()).toBe('e2');
+  });
+
+  it('is not announced for the last one', () => {
+    start();
+    play({ kind: 'episode', series: { key: 'x', sourceId: 's' } as any, episode: eps[1], episodes: eps });
+    at(995);
+    expect(player.get().nextIn).toBeNull();
+  });
+});
+
+describe('last channel', () => {
+  it('goes back to the one watched before, not to one passed while zapping', () => {
+    h.watched = [{ key: 'a', kind: 'live' }, { key: 'm', kind: 'movie' }, { key: 'd', kind: 'live' }];
+    expect(recallChannel()?.key).toBe('d');
+    live(2); // passed too quickly to be in the history
+    expect(recallChannel()?.key).toBe('a');
+    h.locked.add('a').add('d');
+    expect(recallChannel()).toBeNull();
+    h.watched = [];
+  });
+});
+
+describe('catch-up', () => {
+  const programme = { channelEpgId: 'x', start: 0, end: 3600000, title: 'News' };
+  beforeEach(() => {
+    vi.setSystemTime(86400000);
+    play({ kind: 'catchup', channel: list[0], programme });
+    h.engine.events.status('playing');
+  });
+
+  it('jumps by opening the stream again from there', () => {
+    expect(h.engine.loads).toEqual(['a/timeshift/0-3600']);
+    h.engine.events.time(5);
+    expect(player.get()).toMatchObject({ time: 5, duration: 3600 });
+    seekTo(610);
+    expect(h.engine.loads[1]).toBe('a/timeshift/600-3600');
+    h.engine.events.time(4);
+    expect(player.get().time).toBe(604);
+  });
+
+  it('leaves no history or resume point', () => {
+    h.engine.events.time(100);
+    h.engine.events.time(200);
+    stop();
+    expect(h.history).toEqual([]);
+    expect(h.resume).toEqual([]);
+  });
+});
+
+describe('in the background, with a player the TV may shut down', () => {
+  const leave = (hidden: boolean) => ((h.doc.hidden = hidden), h.doc.onVisibility());
+  beforeEach(() => {
+    h.closeInBackground = true;
+    h.engine.dur = 6000;
+    play({ kind: 'movie', movie: { key: 'm', sourceId: 's' } as any });
+    h.engine.events.status('playing');
+    h.engine.events.time(1799);
+    h.engine.events.time(1800);
+    h.engine.starts.length = 0;
+  });
+  afterEach(() => (h.closeInBackground = false));
+
+  it('opens the movie again at the same place', () => {
+    leave(true);
+    expect(h.engine.stops).toBe(1);
+    leave(false);
+    expect(h.engine.starts).toEqual([1800]);
+  });
+
+  it('waits for Play when it was paused', () => {
+    h.engine.events.status('paused');
+    leave(true);
+    leave(false);
+    expect(h.engine.starts).toEqual([]);
+    expect(player.get().status).toBe('paused');
+    togglePause();
+    expect(h.engine.starts).toEqual([1800]);
+  });
+});
+
+it('counts the waits for data, not the one after a jump', () => {
+  h.engine.events.time(1);
+  h.engine.events.time(2);
+  vi.advanceTimersByTime(11000);
+  h.engine.events.status('buffering');
+  vi.advanceTimersByTime(1000);
+  h.engine.events.status('playing');
+  expect(playbackInfo()).toMatchObject({ stalls: 1, stalledMs: 1000, reloads: 0 });
 });

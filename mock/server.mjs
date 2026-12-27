@@ -325,6 +325,13 @@ function api(q, res, host) {
       }
       return json(res, { info: strip(s), seasons: Object.keys(episodes).map((n) => ({ season_number: Number(n) })), episodes });
     }
+    case 'get_simple_data_table': {
+      const ch = lib.live.find((x) => String(x.stream_id) === q.get('stream_id'));
+      const list = ch ? programmesFor(ch, now - 3 * 86400000, now + 6 * 3600000) : [];
+      return json(res, {
+        epg_listings: list.map((p) => ({ title: b64(p.title), description: b64(p.desc), start_timestamp: String(p.start / 1000), stop_timestamp: String(p.end / 1000), has_archive: p.end < now ? 1 : 0 })),
+      });
+    }
     case 'get_short_epg': {
       const ch = lib.live.find((x) => String(x.stream_id) === q.get('stream_id'));
       const list = ch ? programmesFor(ch, now - 3600000, now + 12 * 3600000).slice(0, Number(q.get('limit') || 4)) : [];

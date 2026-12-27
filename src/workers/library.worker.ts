@@ -94,7 +94,8 @@ async function handle(req: LibraryRequest) {
       useProxy(req.proxy);
       const lib = await refresh(req.source, req.id);
       if (req.skip) dropHiddenCategories(lib, lib.sourceId, req.skip);
-      lib.fingerprint = fingerprint(lib);
+      // An incomplete answer must not be taken for the content the next refresh brings.
+      lib.fingerprint = lib.failed ? undefined : fingerprint(lib);
       if (req.known && req.known === lib.fingerprint) {
         post({ type: 'unchanged', id: req.id, updatedAt: lib.updatedAt, account: lib.account });
         return;
@@ -155,8 +156,9 @@ async function refresh(source: Source, id: number): Promise<SourceLibrary> {
 }
 
 async function downloadPlaylist(sourceId: string, url: string, id: number) {
-  const collector = new M3UCollector(sourceId);
+  let collector: M3UCollector;
   const parser = new M3UParser((entry) => collector.add(entry));
+  collector = new M3UCollector(sourceId, parser.header);
   const decoder = new TextDecoder('utf-8');
   post({ type: 'progress', id, stage: 'download' });
   await streamBytes(

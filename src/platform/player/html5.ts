@@ -3,7 +3,7 @@
 // browser during development. The libraries are loaded on demand.
 
 import { languageName } from '@/core/languages';
-import type { LoadOptions, PlayerEngine, PlayerEvents, Rect, Track } from './types';
+import type { LoadOptions, PlayerEngine, PlayerEvents, Rect, StreamInfo, Track } from './types';
 
 const loaded: Record<string, Promise<void>> = {};
 
@@ -41,6 +41,8 @@ export class Html5Engine implements PlayerEngine {
   private ts: any = null;
   private textIndex = -1;
   private onCue = () => this.emitCue();
+  /** Jump to the resume point, waiting for the video to open. */
+  private onOpen: (() => void) | null = null;
 
   constructor(private ev: PlayerEvents) {
     let v = document.getElementById('html5-player') as HTMLVideoElement | null;
@@ -99,11 +101,11 @@ export class Html5Engine implements PlayerEngine {
       v.src = url;
     }
     if (opts.startAt && opts.startAt > 5 && !opts.live) {
-      const seekOnce = () => {
-        v.removeEventListener('loadedmetadata', seekOnce);
+      this.onOpen = () => {
+        this.dropOnOpen();
         v.currentTime = opts.startAt!;
       };
-      v.addEventListener('loadedmetadata', seekOnce);
+      v.addEventListener('loadedmetadata', this.onOpen);
     }
     try {
       await v.play();
@@ -140,7 +142,13 @@ export class Html5Engine implements PlayerEngine {
     this.ev.status('idle');
   }
 
+  private dropOnOpen() {
+    if (this.onOpen) this.video.removeEventListener('loadedmetadata', this.onOpen);
+    this.onOpen = null;
+  }
+
   private teardown() {
+    this.dropOnOpen(); // it was for the video being closed, not for the next one
     if (this.hls) {
       this.hls.destroy();
       this.hls = null;
@@ -264,6 +272,30 @@ export class Html5Engine implements PlayerEngine {
 
   currentText() {
     return this.textIndex;
+  }
+
+  info(): StreamInfo {
+    const v = this.video;
+    const out: StreamInfo = { width: v.videoWidth || undefined, height: v.videoHeight || undefined };
+    for (let i = 0; i < v.buffered.length; i++) {
+      if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) out.buffered = v.buffered.end(i) - v.currentTime;
+    }
+    if (v.getVideoPlaybackQuality) out.droppedFrames = v.getVideoPlaybackQuality().droppedVideoFrames;
+    const level = this.hls && this.hls.levels && this.hls.levels[this.hls.currentLevel];
+    if (level) {
+      out.bitrate = level.bitrate || undefined;
+      out.video = level.videoCodec;
+      out.audio = level.audioCodec;
+      out.bandwidth = this.hls.bandwidthEstimate || undefined;
+    }
+    const m = this.ts && this.ts.mediaInfo;
+    if (m) {
+      out.video = m.videoCodec;
+      out.audio = m.audioCodec;
+      const s = this.ts.statisticsInfo;
+      if (s && s.speed) out.bandwidth = s.speed * 8192;
+    }
+    return out;
   }
 
   setSpeed(rate: number): number {

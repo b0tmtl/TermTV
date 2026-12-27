@@ -68,6 +68,14 @@ export function back(): boolean {
   return true;
 }
 
+/** Back, with another element focused there than the one it was left on. */
+export function backTo(focus: Pick<RouteEntry, 'focus' | 'focusItem'>): boolean {
+  const s = router.get().stack;
+  if (s.length <= 1) return false;
+  router.set({ stack: s.slice(0, -2).concat([{ ...s[s.length - 2], ...focus }]) });
+  return true;
+}
+
 export function updateRoute(patch: Partial<Route>): void {
   router.set((s) => {
     const top = s.stack[s.stack.length - 1];

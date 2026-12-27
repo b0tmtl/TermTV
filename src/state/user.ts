@@ -373,6 +373,53 @@ export function addRecentSearch(q: string): void {
   updateData((d) => ({ recentSearches: [t].concat(d.recentSearches.filter((x) => x.toLowerCase() !== t.toLowerCase())).slice(0, 12) }));
 }
 
+/** The same data with every item key passed through `map`; null when nothing changed. */
+export function mapItemKeys(d: ProfileData, map: (key: string) => string): ProfileData | null {
+  let changed = false;
+  const m = (k: string) => {
+    const n = map(k);
+    if (n !== k) changed = true;
+    return n;
+  };
+  const unique = (list: string[]) => {
+    const seen = new Set<string>();
+    return list.map(m).filter((k) => !seen.has(k) && !!seen.add(k));
+  };
+  const record = <T>(o: Record<string, T> | undefined) => {
+    const out: Record<string, T> = {};
+    for (const k of Object.keys(o || {})) out[m(k)] = o![k];
+    return out;
+  };
+  const seen = new Set<string>();
+  const next: ProfileData = {
+    ...d,
+    favorites: unique(d.favorites),
+    lists: d.lists.map((l) => ({ ...l, items: unique(l.items) })),
+    history: d.history
+      .map((h) => ({ ...h, key: m(h.key), ...(h.episodeKey ? { episodeKey: m(h.episodeKey) } : {}) }))
+      .filter((h) => !seen.has(h.key) && !!seen.add(h.key)),
+    resume: record(d.resume),
+    watched: record(d.watched),
+  };
+  return changed ? next : null;
+}
+
+/** Applies new item keys to every profile. */
+export async function remapItemKeys(map: (key: string) => string): Promise<void> {
+  const s = user.get();
+  if (s.activeProfileId) {
+    const next = mapItemKeys(s.data, map);
+    if (next) updateData(() => next);
+  }
+  for (const p of s.profiles) {
+    if (p.id === s.activeProfileId) continue;
+    const saved = await dbGet<ProfileData>('kv', `profile:${p.id}`);
+    const next = saved && mapItemKeys(withDefaults(saved), map);
+    // Not when that profile was opened meanwhile: its data is in memory now.
+    if (next && user.get().activeProfileId !== p.id) await dbPut('kv', `profile:${p.id}`, next);
+  }
+}
+
 // ---- Backup / restore ------------------------------------------------------------------------
 
 export interface Backup {

@@ -50,8 +50,13 @@ export function DetailsScreen({ itemKey }: { itemKey: string }) {
   useEffect(() => {
     if (!item || item.kind === 'live') return;
     setDetails(null);
-    const p = item.kind === 'movie' ? movieDetails(item) : seriesDetails(item);
-    p.then(setDetails).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    setError('');
+    let alive = true;
+    const p: Promise<MovieDetails | SeriesDetails> = item.kind === 'movie' ? movieDetails(item) : seriesDetails(item);
+    p.then((d) => alive && setDetails(d)).catch((e) => alive && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      alive = false;
+    };
   }, [itemKey]);
 
   if (!item || item.kind === 'live') {

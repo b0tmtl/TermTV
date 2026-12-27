@@ -17,6 +17,10 @@ export interface M3UEntry {
 
 export interface M3UHeader {
   epgUrls: string[];
+  /** Catch-up attributes given once for the whole playlist. */
+  catchup?: string;
+  catchupSource?: string;
+  catchupDays?: string;
 }
 
 const ATTR_RE = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
@@ -57,6 +61,9 @@ export class M3UParser {
             if (u.trim() && this.header.epgUrls.indexOf(u.trim()) < 0) this.header.epgUrls.push(u.trim());
           }
         }
+        this.header.catchup = attrs['catchup'] || attrs['catchup-type'];
+        this.header.catchupSource = attrs['catchup-source'];
+        this.header.catchupDays = attrs['catchup-days'];
       } else if (line.lastIndexOf('#EXTINF', 0) === 0) {
         this.pending = { info: line, group: '', opts: {} };
       } else if (line.lastIndexOf('#EXTGRP:', 0) === 0 && this.pending) {
@@ -150,14 +157,42 @@ export interface M3ULibrary {
   epgUrls: string[];
 }
 
+/** 64-bit text hash as a short id. */
+function hash(s: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x1b873593;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x5bd1e995);
+    b ^= b >>> 15;
+  }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+
 /** Collects parsed entries into the normalized model. */
 export class M3UCollector {
   private lib: M3ULibrary = { categories: [], live: [], movies: [], series: [], episodes: {}, epgUrls: [] };
   private cats = new Map<string, Category>();
   private seriesByName = new Map<string, Series>();
   private n = 0;
+  private ids = new Set<string>();
 
-  constructor(private sourceId: string) {}
+  constructor(private sourceId: string, private header?: M3UHeader) {}
+
+  /**
+   * Playlists carry no ids. The name makes one that survives a reordered playlist or a new address,
+   * so favorites and resume points stay on their title. Several entries with one name: `more` (the
+   * address) tells the next ones apart.
+   */
+  private id(prefix: string, name: string, more: string): string {
+    const base = prefix + '-' + hash(name.trim().toLowerCase());
+    let id = base;
+    if (this.ids.has(id)) id = base + '-' + hash(more);
+    for (let k = 2; this.ids.has(id); k++) id = base + '-' + hash(more) + '-' + k;
+    this.ids.add(id);
+    return id;
+  }
 
   add(e: M3UEntry): void {
     const kind = classifyEntry(e);
@@ -169,7 +204,7 @@ export class M3UCollector {
         const cat = this.category('series', e.group || 'Series');
         let s = this.seriesByName.get(cat.key + '|' + ep.series.toLowerCase());
         if (!s) {
-          const pid = 's' + this.seriesByName.size;
+          const pid = this.id('s', ep.series, cat.key);
           s = {
             key: itemKey(this.sourceId, 'series', pid), sourceId: this.sourceId, kind: 'series', providerId: pid,
             name: ep.series, categoryKey: cat.key, order: this.lib.series.length, image: logo,
@@ -178,7 +213,7 @@ export class M3UCollector {
           this.lib.series.push(s);
           this.lib.episodes[s.key] = [];
         }
-        const pid = 'e' + n;
+        const pid = this.id('e', `${s.providerId}|${ep.season}|${ep.episode}`, e.url);
         this.lib.episodes[s.key].push({
           key: itemKey(this.sourceId, 'series', pid), seriesKey: s.key, providerId: pid, season: ep.season,
           episode: ep.episode, title: ep.title || `Episode ${ep.episode}`, image: logo, url: e.url,
@@ -189,7 +224,7 @@ export class M3UCollector {
     }
     if (kind === 'movie' || kind === 'episode') {
       const cat = this.category('movie', e.group || 'Movies');
-      const pid = 'm' + n;
+      const pid = this.id('m', e.name, e.url);
       const ym = /\((\d{4})\)\s*$/.exec(e.name);
       this.lib.movies.push({
         key: itemKey(this.sourceId, 'movie', pid), sourceId: this.sourceId, kind: 'movie', providerId: pid,
@@ -198,14 +233,21 @@ export class M3UCollector {
       return;
     }
     const cat = this.category('live', e.group || 'Uncategorized');
-    const pid = 'l' + n;
+    const pid = this.id('l', e.name, e.url);
+    const h = this.header;
+    const type = e.attrs['catchup'] || e.attrs['catchup-type'] || (h && h.catchup);
+    const source = e.attrs['catchup-source'] || (h && h.catchupSource);
+    const days = Number(e.attrs['catchup-days'] || e.attrs['timeshift'] || e.attrs['tvg-rec'] || (h && h.catchupDays) || 0);
+    const archive = !!(type || source || days > 0);
     const chno = Number(e.attrs['tvg-chno'] || e.attrs['channel-number'] || e.attrs['tvg-num'] || 0);
     this.lib.live.push({
       key: itemKey(this.sourceId, 'live', pid), sourceId: this.sourceId, kind: 'live', providerId: pid,
       name: e.name, categoryKey: cat.key, order: n, image: logo, url: e.url,
       epgId: e.attrs['tvg-id'] || e.attrs['tvg-name'] || undefined,
       number: chno > 0 ? chno : undefined,
-      archive: !!(e.attrs['catchup'] || e.attrs['catchup-days'] || e.attrs['timeshift']),
+      archive,
+      archiveDays: days > 0 ? days : undefined,
+      catchup: archive ? (type || '') + '|' + (source || '') : undefined,
     });
   }
 
@@ -232,8 +274,9 @@ export class M3UCollector {
 
 /** Parses a whole playlist string (tests, small playlists). */
 export function parseM3U(sourceId: string, text: string): M3ULibrary {
-  const collector = new M3UCollector(sourceId);
+  let collector: M3UCollector;
   const parser = new M3UParser((e) => collector.add(e));
+  collector = new M3UCollector(sourceId, parser.header);
   parser.push(text);
   parser.end();
   return collector.finish(parser.header);

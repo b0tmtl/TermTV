@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { setLanguage, t } from '@/i18n';
 import { dispatchKey, focus, focusById, focusFirst, focusInto, onFocusChange, setGlobalHandler, setRestore, wasRestored } from '@/navigation/focus';
-import { back, currentRoute, goSection, router, type Route } from '@/navigation/router';
+import { back, backTo, currentRoute, goSection, router, type Route } from '@/navigation/router';
 import { installTouch } from '@/platform/android';
 import { exitApp, mapKey, registerKeys, type Key } from '@/platform/tv';
 import { libraryState } from '@/state/library';
@@ -16,7 +16,7 @@ import { DetailsScreen } from '@/screens/Details';
 import { GuideScreen } from '@/screens/Guide';
 import { HomeScreen } from '@/screens/Home';
 import { ListScreen } from '@/screens/ListScreen';
-import { LiveScreen } from '@/screens/Live';
+import { LiveScreen, channelsFor } from '@/screens/Live';
 import { PlayerScreen } from '@/screens/Player';
 import { ProfilesScreen } from '@/screens/Profiles';
 import { SearchScreen } from '@/screens/Search';
@@ -138,11 +138,22 @@ export function App() {
   );
 }
 
+/** Full screen opened from Live TV: the channel keeps playing in the preview, selected in the list. */
+function backToPreview(): boolean {
+  const { target, status } = player.get();
+  const { stack } = router.get();
+  const below = stack.length > 1 ? stack[stack.length - 2].route : null;
+  if (!target || target.kind !== 'live' || status === 'error' || !below || below.name !== 'live') return false;
+  const at = channelsFor(below.categoryId || '').findIndex((c) => c.key === target.channel.key);
+  return backTo(at >= 0 ? { focus: 'lch:' + at, focusItem: target.channel.key } : {});
+}
+
 function globalKey(k: { key: string }): boolean {
   const route = currentRoute();
   if (k.key === 'back' || k.key === 'del') {
     if (dismissTopDialog()) return true;
     if (route.name === 'player') {
+      if (backToPreview()) return true;
       stop();
       back();
       return true;
