@@ -267,7 +267,7 @@ const BUFFER_LABELS: Record<BufferLevel, string> = {
   max: 'settings.buffer_max',
 };
 
-function PlayerPane() {
+export function PlayerPane() {
   const s = useStore(user, (x) => x.data.settings);
   return (
     <div>
@@ -322,7 +322,7 @@ const LANG_CHOICES = [
 
 // ---- Subtitles ---------------------------------------------------------------------------------
 
-function SubtitlesPane() {
+export function SubtitlesPane() {
   const s = useStore(user, (x) => x.data.settings);
   const st = s.subtitles;
   const setStyle = (patch: Partial<SubtitleStyle>) => updateSettings({ subtitles: { ...st, ...patch } } as Partial<ProfileSettings>);

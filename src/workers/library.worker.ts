@@ -127,19 +127,21 @@ async function refresh(source: Source, id: number): Promise<SourceLibrary> {
     if (!lib.live.length && !lib.movies.length && !lib.series.length) throw new Error('The server returned an empty library');
     return { sourceId: source.id, updatedAt: Date.now(), ...lib, epgUrls: [client.xmltvUrl()], account, server: client.base };
   }
-  const collector = new M3UCollector(source.id);
-  const parser = new M3UParser((entry) => collector.add(entry));
-  const decoder = new TextDecoder('utf-8');
-  post({ type: 'progress', id, stage: 'download' });
-  await streamBytes(
-    cfg.url,
-    (bytes) => parser.push(decoder.decode(bytes, { stream: true })),
-    (loaded, total) => progress(id, 'download', loaded, total),
-  );
-  parser.push(decoder.decode());
-  parser.end();
-  const lib = collector.finish(parser.header);
-  if (!lib.live.length && !lib.movies.length && !lib.series.length) throw new Error('The playlist is empty or not a valid M3U file');
+  const urls = [cfg.url].concat(cfg.backupUrls || []);
+  const failures: string[] = [];
+  let lib: ReturnType<M3UCollector['finish']> | null = null;
+  for (let i = 0; i < urls.length && !lib; i++) {
+    if (i > 0) post({ type: 'progress', id, stage: 'auth-backup', loaded: i, total: urls.length - 1 });
+    try {
+      lib = await downloadPlaylist(source.id, urls[i], id);
+    } catch (e) {
+      failures.push(errorText(e));
+    }
+  }
+  if (!lib) {
+    if (urls.length === 1) throw new Error(failures[0]);
+    throw new Error('None of the ' + urls.length + ' playlist URLs worked:\n' + failures.map((f, i) => i + 1 + '. ' + f).join('\n'));
+  }
   return {
     sourceId: source.id,
     updatedAt: Date.now(),
@@ -150,6 +152,23 @@ async function refresh(source: Source, id: number): Promise<SourceLibrary> {
     episodes: lib.episodes,
     epgUrls: cfg.epgUrl ? [cfg.epgUrl] : lib.epgUrls,
   };
+}
+
+async function downloadPlaylist(sourceId: string, url: string, id: number) {
+  const collector = new M3UCollector(sourceId);
+  const parser = new M3UParser((entry) => collector.add(entry));
+  const decoder = new TextDecoder('utf-8');
+  post({ type: 'progress', id, stage: 'download' });
+  await streamBytes(
+    url,
+    (bytes) => parser.push(decoder.decode(bytes, { stream: true })),
+    (loaded, total) => progress(id, 'download', loaded, total),
+  );
+  parser.push(decoder.decode());
+  parser.end();
+  const lib = collector.finish(parser.header);
+  if (!lib.live.length && !lib.movies.length && !lib.series.length) throw new Error('The playlist is empty or not a valid M3U file');
+  return lib;
 }
 
 async function loadEpg(source: Source, urls: string[], channels: EpgChannelRef[], hoursBack: number, hoursAhead: number, id: number): Promise<SourceEpg> {

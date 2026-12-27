@@ -12,6 +12,8 @@ export interface PlayerEvents {
   subtitle(text: string): void;
   error(message: string): void;
   tracks(): void;
+  /** How full the buffer is while loading (0-100). Not every engine reports it. */
+  buffering?(percent: number): void;
 }
 
 export interface Rect {

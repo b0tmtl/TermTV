@@ -101,9 +101,7 @@
     "updated": "mis à jour {date}",
     "disabled": "désactivée",
     "errorPrefix": "Erreur : {error}",
-    "backupServers": "Adresses de secours",
-    "backupServersPlaceholder": "Facultatif : autres adresses du même fournisseur",
-    "backupServersHint": "Séparez les adresses par un espace. Si le serveur principal ne répond pas, TermTV les essaie dans l'ordre.",
+    "backupServersPlaceholder": "Facultatif : une autre adresse du même fournisseur",
     "subscription": "Abonnement",
     "expiresOn": {
       "one": "expire le {date} (dans {count} jour)",
@@ -112,7 +110,11 @@
     "noExpiry": "aucune date d'expiration",
     "connections": "{active}/{max} connexions utilisées",
     "trial": "essai",
-    "usingBackup": "adresse de secours utilisée : {server}"
+    "usingBackup": "adresse de secours utilisée : {server}",
+    "backupN": "URL secours {n}",
+    "backupPlaylistPlaceholder": "Facultatif : une autre adresse de la même liste",
+    "backupHint": "Essayées dans l'ordre quand l'adresse principale ne répond pas. Jusqu'à {n}. Laissez vide pour la retirer.",
+    "backupMax": "{n} adresses de secours au maximum"
   },
   "progress": {
     "start": "Démarrage…",
@@ -318,7 +320,10 @@
     "tryingBackup": "Le serveur ne répond pas, essai de l'adresse {n} sur {total}…",
     "speed": "Vitesse",
     "decimal": ",",
-    "speedFallback": "{asked} n'est pas disponible pour ce flux avec le lecteur Samsung : lecture à {used}. Toutes les vitesses fonctionnent avec le lecteur HTML5 (Paramètres → Lecteur)."
+    "speedFallback": "{asked} n'est pas disponible pour ce flux avec le lecteur Samsung : lecture à {used}. Toutes les vitesses fonctionnent avec le lecteur HTML5 (Paramètres → Lecteur).",
+    "loadingPercent": "Chargement {n} %",
+    "settings": "Paramètres",
+    "settingsHint": "Les changements s'appliquent quand vous fermez ce panneau avec Retour."
   },
   "search": {
     "placeholder": "Tapez pour chercher…",
@@ -372,7 +377,7 @@
     "audioLanguage": "Langue audio préférée",
     "default": "Par défaut",
     "subtitlesAuto": "Activer les sous-titres automatiquement",
-    "subtitlesAutoDesc": "Quand des sous-titres dans votre langue sont disponibles",
+    "subtitlesAutoDesc": "Désactivé : les sous-titres ne s'affichent que si vous les choisissez pendant la lecture",
     "subtitleLanguage": "Langue des sous-titres préférée",
     "subtitleSize": "Taille du texte",
     "subtitleColor": "Couleur du texte",
@@ -393,9 +398,9 @@
     "skipHiddenOn": "S'applique à la prochaine mise à jour de vos sources",
     "skipHiddenOff": "Les catégories masquées reviendront à la prochaine mise à jour de vos sources",
     "buffer": "Mémoire tampon",
-    "bufferDesc": "Quantité du flux chargée avant la lecture. Plus = moins de pauses sur les flux instables, mais démarrage et changement de chaîne plus lents",
-    "buffer_auto": "Auto (3 s en direct, 5 s pour les films)",
-    "buffer_low": "Basse · 2 s (zapping le plus rapide)",
+    "bufferDesc": "Quantité du flux chargée avant la lecture. Plus = moins de pauses sur les flux instables, mais démarrage et changement de chaîne plus lents. Une chaîne qui se fige souvent en reçoit plus automatiquement",
+    "buffer_auto": "Auto (recommandée)",
+    "buffer_low": "Basse (zapping le plus rapide)",
     "buffer_medium": "Moyenne · 5 s",
     "buffer_high": "Élevée · 10 s",
     "buffer_max": "Maximale · 20 s (flux très instables)",

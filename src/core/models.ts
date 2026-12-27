@@ -16,8 +16,13 @@ export interface XtreamSourceConfig {
 export interface M3USourceConfig {
   type: 'm3u';
   url: string;
+  /** Other URLs of the same playlist, tried in order when the main one can't be downloaded. */
+  backupUrls?: string[];
   epgUrl?: string; // optional XMLTV override; otherwise read from the playlist header
 }
+
+/** Most fallback URLs a source can have. */
+export const MAX_BACKUPS = 10;
 
 export type SourceConfig = XtreamSourceConfig | M3USourceConfig;
 

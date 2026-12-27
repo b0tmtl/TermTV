@@ -11,7 +11,7 @@ import type { PlayerEngine, PlayerStatus, Rect, Track } from '@/platform/player/
 import { setScreenSaver } from '@/platform/tv';
 import { episodeUrl, isItemLocked, playableUrl, sourceServers, streamUrl, switchServer } from './library';
 import { createStore } from './store';
-import { BUFFER_SECONDS, recordHistory, saveResume, user } from './user';
+import { BUFFER_SECONDS, recordHistory, saveResume, user, type ProfileSettings } from './user';
 
 export type PlaybackTarget =
   | { kind: 'live'; channel: Channel; list: Channel[] }
@@ -34,6 +34,8 @@ export interface PlayerState {
   /** true when the video plays in a small window (live preview) instead of full screen. */
   windowed: boolean;
   reconnecting: number;
+  /** How full the buffer is while loading, when the engine says so. */
+  bufferPercent: number | null;
   /** Switched to a backup server URL ("trying backup URL n of total"). */
   serverNote: { n: number; total: number } | null;
   /** Target position while scrubbing with Left/Right (seconds), null when not scrubbing. */
@@ -58,6 +60,7 @@ export const player = createStore<PlayerState>({
   textIndex: -1,
   windowed: false,
   reconnecting: 0,
+  bufferPercent: null,
   serverNote: null,
   scrub: null,
   speed: 1,
@@ -90,6 +93,18 @@ let reloadFrom: number | null = null;
 /** The user chose a track by hand: stop applying the preferred language. */
 let pickedAudio = false;
 let pickedText = false;
+let wantAudio = -1;
+let wantText = -1;
+/** Last seek: the clock may stand still for a moment after it. */
+let seekedAt = 0;
+
+/** Live channels that keep freezing get a bigger buffer, until the app closes. */
+const BIGGER_BUFFERS = [10, 20];
+const biggerBuffer = new Map<string, number>();
+const STALL_WINDOW = 5 * 60000;
+/** When the current channel froze lately. */
+let stalls: number[] = [];
+let stallTimer: ReturnType<typeof setTimeout> | undefined;
 /** Backup server URLs tried since the stream last played. */
 let serversTried = 0;
 /** Counts stream loads; errors are handled once per load. */
@@ -111,7 +126,28 @@ function clearPending() {
   clearTimeout(zapTimer);
   clearTimeout(historyTimer);
   clearTimeout(reconnectTimer);
+  clearTimeout(stallTimer);
   zapTarget = null;
+}
+
+/** Seconds to buffer for this video; 0 = the engine's default. */
+function bufferFor(target: PlaybackTarget): number {
+  const wanted = BUFFER_SECONDS[user.get().data.settings.buffer || 'auto'] || 0;
+  return target.kind === 'live' ? Math.max(wanted, biggerBuffer.get(target.channel.key) || 0) : wanted;
+}
+
+/** A live channel froze: the second time within a few minutes, open it again with a bigger buffer. */
+function onStall() {
+  const { target } = player.get();
+  if (!target || target.kind !== 'live') return;
+  const now = Date.now();
+  stalls = stalls.filter((t) => now - t < STALL_WINDOW).concat([now]);
+  if (stalls.length < 2) return;
+  const next = BIGGER_BUFFERS.filter((s) => s > bufferFor(target))[0];
+  if (!next) return;
+  stalls = [];
+  biggerBuffer.set(target.channel.key, next);
+  load();
 }
 
 // While zapping, events still come from the channel being left: ignore them.
@@ -119,8 +155,12 @@ const events = {
   status(s: PlayerStatus) {
     if (zapTarget) return;
     // The clock didn't move while paused: that is not a stall.
-    if (s === 'buffering' && player.get().status === 'paused') lastProgressAt = Date.now();
-    player.set({ status: s });
+    const before = player.get().status;
+    if (s === 'buffering' && before === 'paused') lastProgressAt = Date.now();
+    if (s !== before) clearTimeout(stallTimer);
+    // Shorter interruptions are hardly noticed.
+    if (s === 'buffering' && before === 'playing' && playedSinceLoad) stallTimer = setTimeout(onStall, 1500);
+    player.set({ status: s, bufferPercent: null });
     if (s === 'playing') {
       if (speedToApply && engine) {
         speedToApply = false;
@@ -147,6 +187,13 @@ const events = {
   error(message: string) {
     if (!zapTarget) onError(message);
   },
+  buffering(percent: number) {
+    if (zapTarget || !(percent >= 0 && percent <= 100)) return;
+    const p = Math.round(percent);
+    // Still filling: slow, but not stuck.
+    if (p > (player.get().bufferPercent || 0)) lastProgressAt = Date.now();
+    player.set({ bufferPercent: p });
+  },
   tracks() {
     if (!engine || zapTarget) return;
     const audio = engine.audioTracks();
@@ -172,6 +219,20 @@ function getEngine(): PlayerEngine {
 function applyTrackPreferences(audio: Track[], text: Track[]) {
   const s = user.get().data.settings;
   if (!engine) return;
+  // Loaded again (reconnect, other buffer): the tracks chosen by hand come back.
+  if (pickedAudio && wantAudio !== engine.currentAudio() && audio.some((t) => t.index === wantAudio)) {
+    engine.selectAudio(wantAudio);
+    player.set({ audioIndex: wantAudio });
+  }
+  if (pickedText && wantText !== engine.currentText() && (wantText < 0 || text.some((t) => t.index === wantText))) {
+    engine.selectText(wantText);
+    player.set({ textIndex: wantText });
+  }
+  // Subtitles are off unless the user wants them, whatever the file or the TV starts with.
+  if (!pickedText && !s.subtitlesAuto && engine.currentText() >= 0) {
+    engine.selectText(-1);
+    player.set({ textIndex: -1, subtitle: '' });
+  }
   const pick = (tracks: Track[], lang: string) =>
     lang ? tracks.find((t) => languageName(t.language) === languageName(lang) || t.label.toLowerCase().indexOf(languageName(lang).toLowerCase()) >= 0) : undefined;
   const a = pick(audio, s.audioLanguage);
@@ -208,6 +269,7 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
   playedThisSession = false;
   pickedAudio = false;
   pickedText = false;
+  stalls = [];
   drops = 0;
   dropAt = 0;
   reloadFrom = null;
@@ -215,7 +277,7 @@ export async function play(target: PlaybackTarget, opts: { startAt?: number; win
   const e = getEngine();
   player.set({
     target, status: 'loading', time: 0, duration: 0, subtitle: '', error: '', audio: [], text: [],
-    audioIndex: -1, textIndex: -1, windowed: !!opts.windowed, reconnecting: 0, serverNote: null, scrub: null, speed: 1,
+    audioIndex: -1, textIndex: -1, windowed: !!opts.windowed, reconnecting: 0, bufferPercent: null, serverNote: null, scrub: null, speed: 1,
   });
   e.setRect(opts.windowed || null);
   windowKey = rectKey(opts.windowed);
@@ -245,16 +307,16 @@ async function load(startAt?: number) {
   const st = player.get();
   if (!st.target || !engine) return;
   clearTimeout(reconnectTimer);
+  clearTimeout(stallTimer);
   loadGen++;
   lastProgressAt = Date.now();
   lastTime = -1;
   loadStart = startAt || 0;
-  loadedAt = Date.now();
+  loadedAt = seekedAt = Date.now();
   playedSinceLoad = false;
   speedToApply = st.speed !== 1;
   try {
-    const bufferSeconds = BUFFER_SECONDS[user.get().data.settings.buffer || 'auto'] || 0;
-    await engine.load(playableUrl(currentUrl), { live: st.target.kind === 'live', startAt, bufferSeconds });
+    await engine.load(playableUrl(currentUrl), { live: st.target.kind === 'live', startAt, bufferSeconds: bufferFor(st.target) });
   } catch {
     /* reported through events.error */
   }
@@ -325,18 +387,24 @@ function giveUp(message: string) {
 function startTimers() {
   clearInterval(watchdog);
   clearInterval(resumeTimer);
-  // Auto-reconnect: a stream that stops moving is reloaded (live after 15 s, movies after 45 s).
+  // Auto-reconnect: a stream that stops moving is reloaded (live after 15 s, movies after 45 s, or
+  // 12 s when they are not even waiting for data).
   watchdog = setInterval(() => {
     const st = player.get();
     if (!st.target || zapTarget || document.hidden) return;
     const live = st.target.kind === 'live';
     const waited = Date.now() - lastProgressAt;
-    if (st.status === 'loading' && waited > (live ? 20000 : 45000)) {
+    // Filling a big buffer takes that much longer.
+    const extra = bufferFor(st.target) * 1000;
+    // "Playing" with a clock that stands still, not waiting for data: the TV's decoder got stuck.
+    const stuck =
+      !live && st.status === 'playing' && playedSinceLoad && waited > 12000 && Date.now() - seekedAt > 30000 && st.duration - st.time > 30;
+    if (st.status === 'loading' && waited > (live ? 20000 : 45000) + extra) {
       // The server never answered: same steps as an error (other format, backup URL, retries).
       lastProgressAt = Date.now();
       onError('TIMEOUT');
       if (player.get().status === 'error') giveUp('TIMEOUT');
-    } else if ((st.status === 'playing' || st.status === 'buffering') && waited > (live ? 15000 : 45000)) {
+    } else if ((st.status === 'playing' || st.status === 'buffering') && (stuck || waited > (live ? 15000 : 45000) + extra)) {
       lastProgressAt = Date.now();
       if (st.reconnecting < 10) reconnect();
       else giveUp('TIMEOUT');
@@ -492,7 +560,7 @@ export function seekBy(seconds: number): void {
   if (!engine || !player.get().target || player.get().target!.kind === 'live') return;
   const t = Math.max(0, Math.min(engine.duration() - 2, engine.time() + seconds));
   loadStart = 0;
-  lastProgressAt = Date.now();
+  lastProgressAt = seekedAt = Date.now();
   engine.seek(t);
   player.set({ time: t });
 }
@@ -501,7 +569,7 @@ export function seekTo(seconds: number): void {
   if (!engine) return;
   // From here on the user's choice counts, not where the video was started.
   loadStart = 0;
-  lastProgressAt = Date.now();
+  lastProgressAt = seekedAt = Date.now();
   engine.seek(seconds);
   player.set({ time: seconds });
 }
@@ -545,7 +613,7 @@ export function zap(dir: number): Channel | null {
   zapTarget = target;
   player.set({
     target, status: 'loading', time: 0, duration: 0, subtitle: '', error: '', audio: [], text: [],
-    audioIndex: -1, textIndex: -1, reconnecting: 0, serverNote: null,
+    audioIndex: -1, textIndex: -1, reconnecting: 0, bufferPercent: null, serverNote: null,
   });
   zapTimer = setTimeout(openZapped, ZAP_DELAY);
   return next;
@@ -559,6 +627,7 @@ function openZapped() {
 export function selectAudio(index: number): void {
   if (!engine) return;
   pickedAudio = true;
+  wantAudio = index;
   engine.selectAudio(index);
   player.set({ audioIndex: index });
 }
@@ -566,8 +635,33 @@ export function selectAudio(index: number): void {
 export function selectText(index: number): void {
   if (!engine) return;
   pickedText = true;
+  wantText = index;
   engine.selectText(index);
   player.set({ textIndex: index });
+}
+
+/** Settings changed while watching: use them now. Some need the video to be opened again. */
+export function applySettings(before: ProfileSettings): void {
+  const now = user.get().data.settings;
+  const { target } = player.get();
+  if (!target || !engine) return;
+  const changed = (...keys: Array<keyof ProfileSettings>) => keys.some((k) => before[k] !== now[k]);
+  if (changed('audioLanguage')) pickedAudio = false;
+  if (changed('subtitlesAuto', 'subtitleLanguage')) {
+    pickedText = false;
+    if (now.subtitlesAuto) engine.selectText(-1); // so the language is looked up again
+  }
+  if (changed('buffer')) biggerBuffer.clear();
+  if (changed('buffer', 'playerEngine', 'videoSurface') || (changed('liveFormat') && target.kind === 'live')) {
+    const from = position();
+    getEngine().setRect(null);
+    triedAltFormat = false;
+    currentUrl = urlFor(target);
+    // The other engine numbers its tracks its own way.
+    if (changed('playerEngine')) pickedAudio = pickedText = false;
+    player.set({ reconnecting: 0, error: '', subtitle: '' });
+    load(from);
+  } else if (changed('audioLanguage', 'subtitlesAuto', 'subtitleLanguage')) events.tracks();
 }
 
 export function setAspect(mode: Aspect): void {

@@ -78,6 +78,7 @@ export class Html5Engine implements PlayerEngine {
       if (w.Hls && w.Hls.isSupported()) {
         const ahead = opts.bufferSeconds ? Math.max(10, opts.bufferSeconds * 3) : 30;
         this.hls = new w.Hls({ enableWorker: true, lowLatencyMode: false, backBufferLength: 30, maxBufferLength: ahead });
+        this.hls.subtitleDisplay = false; // never drawn by the browser (see selectText)
         this.hls.on(w.Hls.Events.ERROR, (_e: unknown, data: { fatal: boolean; details: string }) => {
           if (data.fatal) this.ev.error(data.details);
         });
@@ -273,6 +274,9 @@ export class Html5Engine implements PlayerEngine {
 
   destroy() {
     this.gen++;
+    // The element stays in the page: its late events must not reach the engine that replaces this one.
+    const v = this.video;
+    v.onwaiting = v.onplaying = v.onpause = v.onended = v.ontimeupdate = v.onerror = v.onloadedmetadata = null;
     this.teardown();
     this.video.style.display = 'none';
   }

@@ -2,7 +2,7 @@
 
 import { useState } from 'preact/hooks';
 import { Glyph } from '@/ui/Glyph';
-import type { Source, SourceConfig } from '@/core/models';
+import { MAX_BACKUPS, type Source, type SourceConfig } from '@/core/models';
 import { t } from '@/i18n';
 import { focusable } from '@/navigation/focus';
 import { back, navigate, resetTo } from '@/navigation/router';
@@ -44,33 +44,48 @@ export function AddSourceScreen({ editId }: { editId?: string }) {
   const [server, setServer] = useState(existing && existing.config.type === 'xtream' ? existing.config.server : '');
   const [username, setUsername] = useState(existing && existing.config.type === 'xtream' ? existing.config.username : '');
   const [password, setPassword] = useState(existing && existing.config.type === 'xtream' ? existing.config.password : '');
-  const [backups, setBackups] = useState(existing && existing.config.type === 'xtream' ? (existing.config.backupServers || []).join(' ') : '');
+  const [backups, setBackups] = useState<string[]>((existing && (existing.config.type === 'xtream' ? existing.config.backupServers : existing.config.backupUrls)) || []);
   const [url, setUrl] = useState(existing && existing.config.type === 'm3u' ? existing.config.url : '');
   const [epgUrl, setEpgUrl] = useState(existing && existing.config.type === 'm3u' ? existing.config.epgUrl || '' : '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const refreshing = useStore(libraryState, (s) => s.refreshing);
 
-  const edit = (label: string, value: string, set: (v: string) => void, secret = false) => async () => {
-    const v = await promptText(label, value, { secret });
+  const edit = (label: string, value: string, set: (v: string) => void, opts: { secret?: boolean; url?: boolean; hint?: string } = {}) => async () => {
+    const v = await promptText(label, value, opts);
     if (v !== null) set(v.trim());
   };
+
+  // One line per fallback URL, and an empty one to add the next. Clearing a line removes it;
+  // several URLs typed on one line become several lines.
+  const setBackup = (i: number) => (v: string) =>
+    setBackups((list) => {
+      const next = list.slice();
+      next.splice(i, 1, ...v.split(/[\s,;]+/).filter(Boolean));
+      if (next.length > MAX_BACKUPS) toast(t('sources.backupMax', { n: MAX_BACKUPS }));
+      return next.slice(0, MAX_BACKUPS);
+    });
 
   const save = async () => {
     setError('');
     let config: SourceConfig;
     if (mode === 'xtream') {
       if (!server || !username || !password) return setError(t('sources.missing'));
-      const backupServers = backups
-        .split(/[\s,;]+/)
-        .filter(Boolean)
-        .map(normalizeServer);
+      const backupServers = backups.map(normalizeServer);
       config = { type: 'xtream', server: normalizeServer(server), username, password, backupServers: backupServers.length ? backupServers : undefined };
     } else {
       if (!/^https?:\/\//i.test(url)) return setError(t('sources.badUrl'));
       // A pasted Xtream "get.php" link works better through the Xtream API.
       const asXtream = xtreamFromUrl(url);
-      config = asXtream || { type: 'm3u', url, epgUrl: epgUrl || undefined };
+      if (asXtream && backups.length) {
+        // The fallbacks are links of the same kind: keep their servers.
+        asXtream.backupServers = backups.map((b) => {
+          const x = xtreamFromUrl(b);
+          return x ? x.server : normalizeServer(b);
+        });
+      }
+      if (!asXtream && backups.some((b) => !/^https?:\/\//i.test(b))) return setError(t('sources.badUrl'));
+      config = asXtream || { type: 'm3u', url, backupUrls: backups.length ? backups : undefined, epgUrl: epgUrl || undefined };
       if (asXtream) toast(t('sources.detectedXtream'));
     }
     const source: Source = {
@@ -98,7 +113,7 @@ export function AddSourceScreen({ editId }: { editId?: string }) {
   const stage = Object.keys(refreshing).length ? refreshing[Object.keys(refreshing)[0]] : null;
 
   return (
-    <div class="screen-pad" style={{ paddingLeft: 120, paddingTop: 60 }}>
+    <div class="screen-pad" data-scroll="y" data-scroll-pad="160" style={{ paddingLeft: 120, paddingTop: 60, paddingBottom: 60, height: '100%', boxSizing: 'border-box', overflow: 'hidden' }}>
       <Prompt path="~/sources" cmd={existing ? t('sources.edit') : t('sources.add')} />
       <div class="chips" style={{ marginBottom: 26 }}>
         <span class={'chip' + (mode === 'xtream' ? ' active' : '')} data-focus-default="" {...focusable({ onEnter: () => setMode('xtream') })}>
@@ -112,25 +127,25 @@ export function AddSourceScreen({ editId }: { editId?: string }) {
         <Field label={t('sources.name')} value={name} placeholder={t('sources.namePlaceholder')} onEnter={edit(t('sources.name'), name, setName)} />
         {mode === 'xtream' ? (
           <>
-            <Field label={t('sources.server')} value={server} placeholder="http://provider.example:8080" onEnter={edit(t('sources.server'), server, setServer)} />
+            <Field label={t('sources.server')} value={server} placeholder="http://provider.example:8080" onEnter={edit(t('sources.server'), server, setServer, { url: true })} />
             <Field label={t('sources.username')} value={username} onEnter={edit(t('sources.username'), username, setUsername)} />
-            <Field label={t('sources.password')} value={password ? '•'.repeat(password.length) : ''} onEnter={edit(t('sources.password'), password, setPassword, true)} />
-            <Field
-              label={t('sources.backupServers')}
-              value={backups}
-              placeholder={t('sources.backupServersPlaceholder')}
-              onEnter={async () => {
-                const v = await promptText(t('sources.backupServers'), backups, { hint: t('sources.backupServersHint') });
-                if (v !== null) setBackups(v.trim());
-              }}
-            />
+            <Field label={t('sources.password')} value={password ? '•'.repeat(password.length) : ''} onEnter={edit(t('sources.password'), password, setPassword, { secret: true })} />
           </>
         ) : (
           <>
-            <Field label={t('sources.playlistUrl')} value={url} placeholder="http://…/playlist.m3u" onEnter={edit(t('sources.playlistUrl'), url, setUrl)} />
-            <Field label={t('sources.epgUrl')} value={epgUrl} placeholder={t('sources.epgOptional')} onEnter={edit(t('sources.epgUrl'), epgUrl, setEpgUrl)} />
+            <Field label={t('sources.playlistUrl')} value={url} placeholder="http://…/playlist.m3u" onEnter={edit(t('sources.playlistUrl'), url, setUrl, { url: true })} />
+            <Field label={t('sources.epgUrl')} value={epgUrl} placeholder={t('sources.epgOptional')} onEnter={edit(t('sources.epgUrl'), epgUrl, setEpgUrl, { url: true })} />
           </>
         )}
+        {backups.concat(backups.length < MAX_BACKUPS ? [''] : []).map((b, i) => (
+          <Field
+            key={i}
+            label={t('sources.backupN', { n: i + 1 })}
+            value={b}
+            placeholder={t(mode === 'xtream' ? 'sources.backupServersPlaceholder' : 'sources.backupPlaylistPlaceholder')}
+            onEnter={edit(t('sources.backupN', { n: i + 1 }), b, setBackup(i), { url: true, hint: t('sources.backupHint', { n: MAX_BACKUPS }) })}
+          />
+        ))}
       </div>
       <div style={{ marginTop: 20 }}>
         <span class="btn primary" {...focusable({ onEnter: () => !busy && save() })}>

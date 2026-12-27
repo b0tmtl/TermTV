@@ -18,6 +18,7 @@ import { showMenu } from '@/ui/Dialog';
 import { favoriteToggle, unlockIfNeeded } from '@/ui/actions';
 import { Icon } from '@/ui/icons';
 import { VGrid } from '@/ui/VGrid';
+import { openPlayerSettings } from './PlayerSettings';
 
 const HIDE_AFTER = 5000;
 
@@ -226,6 +227,8 @@ export function PlayerScreen() {
         return controls ? setControls(false) : showControls(), true;
       case 'yellow':
         return trackMenu(), true;
+      case 'blue':
+        return openPlayerSettings(), true;
       case 'green':
         return cycleAspect(), true;
       case 'red':
@@ -339,6 +342,9 @@ export function PlayerScreen() {
                   <Icon name="aspect" />
                   {t('player.aspect.' + aspect)}
                 </span>
+                <span class="btn small" {...focusable({ id: 'pc:settings', onEnter: openPlayerSettings })}>
+                  {t('player.settings')}
+                </span>
                 {target.kind === 'episode' && (
                   <span class="btn small" {...focusable({ id: 'pc:next', onEnter: () => nextEpisode(1) })}>
                     <Icon name="next" />
@@ -356,6 +362,8 @@ export function PlayerScreen() {
                 {t('player.tracks')}
                 <span class="color-key green" />
                 {t('player.aspect.' + aspect)}
+                <span class="color-key blue" />
+                {t('player.settings')}
                 <span style={{ marginLeft: 24 }}>{st.engine}</span>
               </div>
             )}

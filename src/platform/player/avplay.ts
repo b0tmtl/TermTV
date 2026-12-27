@@ -47,6 +47,8 @@ export class AvPlayEngine implements PlayerEngine {
   private audio = -1;
   private text = -1;
   private lastTime = 0;
+  /** Changes when a delayed close (see stop) no longer applies. */
+  private closeId = 0;
   private subTimer: ReturnType<typeof setTimeout> | undefined;
   private aspect: 'fit' | 'fill' | 'stretch' = 'fit';
 
@@ -82,6 +84,7 @@ export class AvPlayEngine implements PlayerEngine {
         this.av.open(url);
         this.av.setListener({
           onbufferingstart: () => current() && this.ev.status('buffering'),
+          onbufferingprogress: (p: number) => current() && this.ev.buffering && this.ev.buffering(Number(p)),
           onbufferingcomplete: () => current() && this.ev.status(this.state() === 'PAUSED' ? 'paused' : 'playing'),
           oncurrentplaytime: (ms: number) => {
             if (!current()) return;
@@ -90,23 +93,24 @@ export class AvPlayEngine implements PlayerEngine {
           },
           onstreamcompleted: () => current() && this.ev.status('ended'),
           onerror: (e: string) => current() && this.ev.error(String(e)),
-          onsubtitlechange: (duration: number, text: string) => current() && this.showSubtitle(text || '', Number(duration)),
+          // The TV starts a file's own subtitle track by itself: only show the one that was chosen.
+          onsubtitlechange: (duration: number, text: string) => current() && this.text >= 0 && this.showSubtitle(text || '', Number(duration)),
           onevent: () => undefined,
         });
-        try {
-          // Before playing, and after a stall ("resume"). More = fewer stalls on shaky streams, slower start.
-          const play = opts.bufferSeconds || (opts.live ? 3 : 5);
-          const resume = opts.bufferSeconds ? Math.min(30, opts.bufferSeconds * 2) : opts.live ? 5 : 10;
-          this.av.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', play);
-          this.av.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', resume);
-        } catch {
-          /* older firmware */
+        // Before playing, and after a stall ("resume"). More = fewer stalls on shaky streams, slower
+        // start. AVPlay refuses less than 4 s. Movies on Auto keep Samsung's own default.
+        if (opts.live || opts.bufferSeconds) {
+          const play = Math.max(4, opts.bufferSeconds || 0);
+          // Live streams arrive no faster than they play: asking for more would only freeze longer.
+          this.setBuffer('PLAYER_BUFFER_FOR_PLAY', play);
+          this.setBuffer('PLAYER_BUFFER_FOR_RESUME', opts.live ? Math.max(5, play) : Math.min(30, play * 2));
         }
         this.applyRect();
         this.av.prepareAsync(
           () => {
             if (!current()) return resolve();
             this.av.play();
+            this.silenceSubtitles(true);
             this.ev.status('playing');
             this.ev.tracks();
             resolve();
@@ -148,6 +152,22 @@ export class AvPlayEngine implements PlayerEngine {
     });
   }
 
+  private setBuffer(option: string, seconds: number) {
+    try {
+      this.av.setBufferingParam(option, 'PLAYER_BUFFER_SIZE_IN_SECOND', seconds);
+    } catch {
+      /* older firmware */
+    }
+  }
+
+  private silenceSubtitles(off: boolean) {
+    try {
+      this.av.setSilentSubtitle(off);
+    } catch {
+      /* older firmware, or no subtitles */
+    }
+  }
+
   /** Shows a line for its duration (ms). Not every TV sends an empty line when it ends. */
   private showSubtitle(text: string, duration: number) {
     clearTimeout(this.subTimer);
@@ -185,13 +205,24 @@ export class AvPlayEngine implements PlayerEngine {
     }
   }
 
+  /**
+   * Closing a stream can block the whole page for seconds while the TV lets go of the connection.
+   * Let the previous screen appear first: two timers, so it is drawn even when it is slow to build.
+   */
   stop() {
     this.loads++;
-    this.close();
+    clearTimeout(this.subTimer);
+    if (document.hidden) this.close();
+    else {
+      const id = ++this.closeId;
+      const ifStillWanted = (fn: () => void) => () => id === this.closeId && fn();
+      setTimeout(ifStillWanted(() => setTimeout(ifStillWanted(() => this.close()), 100)), 50);
+    }
     this.ev.status('idle');
   }
 
   private close() {
+    this.closeId++;
     clearTimeout(this.subTimer);
     try {
       const st = this.state();

@@ -101,9 +101,7 @@
     "updated": "updated {date}",
     "disabled": "disabled",
     "errorPrefix": "Error: {error}",
-    "backupServers": "Backup URLs",
-    "backupServersPlaceholder": "Optional: other URLs of the same provider",
-    "backupServersHint": "Separate URLs with a space. When the main server is down, TermTV tries these in order.",
+    "backupServersPlaceholder": "Optional: another URL of the same provider",
     "subscription": "Subscription",
     "expiresOn": {
       "one": "expires {date} (in {count} day)",
@@ -112,7 +110,11 @@
     "noExpiry": "no expiry date",
     "connections": "{active}/{max} connections in use",
     "trial": "trial",
-    "usingBackup": "using backup URL {server}"
+    "usingBackup": "using backup URL {server}",
+    "backupN": "Fallback URL {n}",
+    "backupPlaylistPlaceholder": "Optional: another URL of the same playlist",
+    "backupHint": "Tried in order when the main URL does not answer. Up to {n}. Leave empty to remove it.",
+    "backupMax": "{n} fallback URLs at most"
   },
   "progress": {
     "start": "Starting…",
@@ -318,7 +320,10 @@
     "tryingBackup": "Server not answering, trying URL {n} of {total}…",
     "speed": "Speed",
     "decimal": ".",
-    "speedFallback": "{asked} isn't available for this stream with the Samsung player: playing at {used}. Every speed works with the HTML5 player (Settings → Player)."
+    "speedFallback": "{asked} isn't available for this stream with the Samsung player: playing at {used}. Every speed works with the HTML5 player (Settings → Player).",
+    "loadingPercent": "Loading {n}%",
+    "settings": "Settings",
+    "settingsHint": "Changes apply when you close this panel with Back."
   },
   "search": {
     "placeholder": "Type to search…",
@@ -372,7 +377,7 @@
     "audioLanguage": "Preferred audio language",
     "default": "Default",
     "subtitlesAuto": "Turn subtitles on automatically",
-    "subtitlesAutoDesc": "When a subtitle in your language is available",
+    "subtitlesAutoDesc": "Off: subtitles only show when you choose them while watching",
     "subtitleLanguage": "Preferred subtitle language",
     "subtitleSize": "Text size",
     "subtitleColor": "Text color",
@@ -393,9 +398,9 @@
     "skipHiddenOn": "Applies at the next update of your sources",
     "skipHiddenOff": "Hidden categories come back at the next update of your sources",
     "buffer": "Buffer",
-    "bufferDesc": "How much of a stream is loaded before it plays. More = fewer pauses on unstable streams, but slower to start and to change channels",
-    "buffer_auto": "Auto (3 s live, 5 s movies)",
-    "buffer_low": "Low · 2 s (fastest zapping)",
+    "bufferDesc": "How much of a stream is loaded before it plays. More = fewer pauses on unstable streams, but slower to start and to change channels. A channel that keeps freezing gets more by itself",
+    "buffer_auto": "Auto (recommended)",
+    "buffer_low": "Low (fastest zapping)",
     "buffer_medium": "Medium · 5 s",
     "buffer_high": "High · 10 s",
     "buffer_max": "Maximum · 20 s (very unstable streams)",

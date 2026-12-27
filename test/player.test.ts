@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   const doc = { hidden: false, onVisibility: () => {}, addEventListener: (_: string, fn: () => void) => (doc.onVisibility = fn) };
   (globalThis as any).document = doc;
-  const engine = { events: null as any, loads: [] as string[], starts: [] as number[], speeds: [] as number[], stops: 0, pos: 0, dur: 100 };
-  return { doc, engine, locked: new Set<string>(), history: [] as string[], resume: [] as unknown[] };
+  const engine = { events: null as any, loads: [] as string[], starts: [] as number[], buffers: [] as number[], text: -1, tracks: [] as any[], speeds: [] as number[], stops: 0, pos: 0, dur: 100 };
+  const settings: any = { playerEngine: 'html5', liveFormat: 'ts', autoplayNext: true, buffer: 'auto' };
+  return { settings, doc, engine, locked: new Set<string>(), history: [] as string[], resume: [] as unknown[] };
 });
 
 vi.mock('@/platform/player/avplay', () => ({ avplayAvailable: () => false, AvPlayEngine: class {} }));
@@ -14,7 +15,8 @@ vi.mock('@/platform/player/html5', () => ({
   Html5Engine: class {
     name = 'fake';
     constructor(ev: unknown) { h.engine.events = ev; }
-    load(url: string, o: { startAt?: number }) { h.engine.loads.push(url); h.engine.starts.push(o.startAt || 0); h.engine.events.status('loading'); return Promise.resolve(); }
+    audioTracks() { return []; } textTracks() { return h.engine.tracks; } currentAudio() { return -1; } currentText() { return h.engine.text; } selectText(i: number) { h.engine.text = i; }
+    load(url: string, o: { startAt?: number; bufferSeconds: number }) { h.engine.buffers.push(o.bufferSeconds); h.engine.text = -1; h.engine.loads.push(url); h.engine.starts.push(o.startAt || 0); h.engine.events.status('loading'); return Promise.resolve(); }
     stop() { h.engine.stops++; h.engine.events.status('idle'); }
     setRect() {} play() {} pause() {} seek() {} destroy() {}
     time() { return h.engine.pos; }
@@ -28,11 +30,11 @@ vi.mock('@/state/library', () => ({
   sourceServers: () => [], switchServer: () => null, isItemLocked: (i: { key: string }) => h.locked.has(i.key),
 }));
 vi.mock('@/state/user', () => ({
-  BUFFER_SECONDS: {}, recordHistory: (e: { key: string }) => h.history.push(e.key), saveResume: (...a: unknown[]) => h.resume.push(a),
-  user: { get: () => ({ data: { settings: { playerEngine: 'html5', liveFormat: 'ts', autoplayNext: true } } }) },
+  BUFFER_SECONDS: { auto: 0, max: 20 }, recordHistory: (e: { key: string }) => h.history.push(e.key), saveResume: (...a: unknown[]) => h.resume.push(a),
+  user: { get: () => ({ data: { settings: h.settings } }) },
 }));
 
-import { play, player, retry, seekTo, setAspect, setSpeed, stop, zap } from '@/state/player';
+import { applySettings, play, player, retry, selectText, seekTo, setAspect, setSpeed, stop, zap } from '@/state/player';
 
 const list = ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key, sourceId: 's' })) as any[];
 const live = (i: number) => play({ kind: 'live', channel: list[i], list });
@@ -44,7 +46,8 @@ beforeEach(() => {
   h.doc.hidden = false;
   live(0);
   h.engine.events.status('playing');
-  h.engine.loads.length = h.history.length = h.resume.length = h.engine.starts.length = h.engine.speeds.length = h.engine.stops = 0;
+  h.engine.loads.length = h.history.length = h.resume.length = h.engine.starts.length = h.engine.speeds.length = h.engine.stops = h.engine.buffers.length = h.engine.tracks.length = 0;
+  Object.assign(h.settings, { buffer: 'auto', subtitlesAuto: false });
   h.engine.dur = 100;
 });
 afterEach(() => {
@@ -243,5 +246,140 @@ describe('loading a movie again', () => {
     play(movie);
     expect(player.get().aspect).toBe('fill');
     setAspect('fit');
+  });
+});
+
+const movie = () => {
+  h.engine.dur = 6000;
+  play({ kind: 'movie', movie: { key: 'm', sourceId: 's' } as any });
+  h.engine.events.status('playing');
+  h.engine.events.time(1000);
+  h.engine.events.time(1001);
+  h.engine.loads.length = h.engine.starts.length = h.engine.buffers.length = 0;
+};
+
+describe('buffering', () => {
+  const freeze = (ms: number) => {
+    h.engine.events.status('buffering');
+    vi.advanceTimersByTime(ms);
+    h.engine.events.status('playing');
+  };
+  const channel = (key: string) => {
+    play({ kind: 'live', channel: { key, sourceId: 's' } as any, list });
+    h.engine.buffers.length = 0;
+    h.engine.events.status('playing');
+    h.engine.events.time(1);
+    h.engine.events.time(2);
+  };
+
+  it('shows the percentage only while loading', () => {
+    h.engine.events.status('buffering');
+    expect(player.get().bufferPercent).toBe(null);
+    h.engine.events.buffering(41.6);
+    expect(player.get().bufferPercent).toBe(42);
+    h.engine.events.status('playing');
+    expect(player.get().bufferPercent).toBe(null);
+  });
+
+  it('opens a channel with a bigger buffer after its second freeze, and remembers it', () => {
+    channel('f1');
+    freeze(2000);
+    expect(h.engine.buffers).toEqual([]);
+    freeze(2000);
+    expect(h.engine.buffers).toEqual([10]);
+    play({ kind: 'live', channel: { key: 'f1', sourceId: 's' } as any, list });
+    expect(h.engine.buffers).toEqual([10, 10]);
+    live(1);
+    expect(h.engine.buffers).toEqual([10, 10, 0]);
+  });
+
+  it('leaves channels with short or rare freezes alone', () => {
+    channel('f2');
+    for (let i = 0; i < 4; i++) freeze(500);
+    freeze(2000);
+    vi.advanceTimersByTime(1000);
+    for (let t = 3; t < 400; t++) (h.engine.events.time(t), vi.advanceTimersByTime(1000));
+    freeze(2000);
+    expect(h.engine.buffers).toEqual([]);
+  });
+
+  it('waits while a big buffer is still filling, not when it is stuck', () => {
+    h.settings.buffer = 'max';
+    movie();
+    h.engine.events.status('buffering');
+    for (let p = 1; p <= 10; p++) (vi.advanceTimersByTime(20000), h.engine.events.buffering(p));
+    expect(h.engine.loads).toEqual([]);
+    vi.advanceTimersByTime(75000);
+    expect(h.engine.loads).toEqual(['m']);
+  });
+});
+
+describe('a movie whose picture gets stuck', () => {
+  it('is loaded again at the same place after about 12 s', () => {
+    movie();
+    for (let t = 1002; t < 1040; t++) (h.engine.events.time(t), vi.advanceTimersByTime(1000));
+    expect(h.engine.loads).toEqual([]);
+    vi.advanceTimersByTime(17000);
+    expect(h.engine.loads).toEqual(['m']);
+    expect(h.engine.starts).toEqual([1039]);
+  });
+
+  it('is left alone while paused', () => {
+    movie();
+    vi.advanceTimersByTime(31000);
+    h.engine.events.time(1002);
+    h.engine.events.status('paused');
+    vi.advanceTimersByTime(600000);
+    expect(h.engine.loads).toEqual([]);
+  });
+});
+
+describe('subtitles', () => {
+  const en = { index: 4, language: 'en', label: 'English' };
+  it('are off by default, even when the file starts with some', () => {
+    movie();
+    h.engine.tracks = [en];
+    h.engine.text = 4;
+    h.engine.events.tracks();
+    expect(h.engine.text).toBe(-1);
+    expect(player.get().textIndex).toBe(-1);
+  });
+
+  it('chosen by hand come back after a reconnect', () => {
+    movie();
+    h.engine.tracks = [en];
+    h.engine.events.tracks();
+    selectText(4);
+    retry();
+    expect(h.engine.text).toBe(-1);
+    h.engine.events.tracks();
+    expect(h.engine.text).toBe(4);
+  });
+});
+
+describe('settings changed while watching', () => {
+  const change = (patch: object) => {
+    const before = { ...h.settings };
+    Object.assign(h.settings, patch);
+    applySettings(before);
+  };
+  it('a new buffer opens the movie again at the same place', () => {
+    movie();
+    change({ buffer: 'max' });
+    expect(h.engine.loads).toEqual(['m']);
+    expect(h.engine.starts).toEqual([1001]);
+    expect(h.engine.buffers).toEqual([20]);
+  });
+
+  it('subtitles turn on and off at once; other settings disturb nothing', () => {
+    movie();
+    h.engine.tracks = [{ index: 4, language: 'en', label: 'English' }];
+    change({ subtitlesAuto: true });
+    expect(h.engine.text).toBe(4);
+    change({ subtitlesAuto: false });
+    expect(h.engine.text).toBe(-1);
+    change({ liveFormat: 'm3u8', autoplayNext: false });
+    expect(h.engine.loads).toEqual([]);
+    Object.assign(h.settings, { liveFormat: 'ts', autoplayNext: true });
   });
 });

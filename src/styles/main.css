@@ -322,6 +322,11 @@ html.tv .card .art { transition: none; }
 .menu-item[data-focused] { background: var(--accent); color: var(--accent-ink); }
 .menu-item[data-focused] .check, .menu-item[data-focused] .hint { color: var(--accent-ink); }
 
+.player-settings { width: 1300px; box-sizing: border-box; }
+.player-settings .opts { padding: 6px 12px; margin: 0 -12px 16px; }
+.player-settings .opts h2 { margin: 26px 0 16px; }
+.player-settings > p { margin: 0 0 12px; }
+
 /* Centered without transform (see .player-ui .status): an absolutely placed table with auto margins. */
 .toast { position: fixed; left: 0; right: 0; margin: 0 auto; display: table; bottom: 60px; background: var(--panel2); border: 2px solid var(--accent); color: var(--text); padding: 18px 34px; border-radius: 10px; z-index: 200; font-size: 24px; white-space: nowrap; }
 

@@ -109,7 +109,7 @@ export function alertDialog(title: string, text: string): Promise<void> {
   });
 }
 
-function TextPrompt({ title, initial, secret, close, done, hint }: { title: string; initial: string; secret?: boolean; hint?: string; close: () => void; done: (v: string | null) => void }) {
+function TextPrompt({ title, initial, secret, url, close, done, hint }: { title: string; initial: string; secret?: boolean; url?: boolean; hint?: string; close: () => void; done: (v: string | null) => void }) {
   const [value, setValue] = useState(initial);
   const submit = () => {
     close();
@@ -138,7 +138,7 @@ function TextPrompt({ title, initial, secret, close, done, hint }: { title: stri
             <span class="caret" />
           </span>
         </div>
-        <Keyboard value={value} onChange={setValue} onDone={submit} url={!secret && /url|server|http/i.test(title)} />
+        <Keyboard value={value} onChange={setValue} onDone={submit} url={!secret && (url || /url|server|http/i.test(title))} />
         <div style={{ marginTop: 18 }}>
           <span class="btn" {...focusable({ onEnter: () => (close(), done(null)) })}>
             {t('common.cancel')}
@@ -152,10 +152,10 @@ function TextPrompt({ title, initial, secret, close, done, hint }: { title: stri
   );
 }
 
-export function promptText(title: string, initial = '', opts: { secret?: boolean; hint?: string } = {}): Promise<string | null> {
+export function promptText(title: string, initial = '', opts: { secret?: boolean; url?: boolean; hint?: string } = {}): Promise<string | null> {
   return new Promise((resolve) => {
     openDialog(
-      (close) => <TextPrompt title={title} initial={initial} secret={opts.secret} hint={opts.hint} close={close} done={resolve} />,
+      (close) => <TextPrompt title={title} initial={initial} secret={opts.secret} url={opts.url} hint={opts.hint} close={close} done={resolve} />,
       () => resolve(null),
     );
   });
