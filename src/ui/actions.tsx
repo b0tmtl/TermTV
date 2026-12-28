@@ -4,10 +4,10 @@ import type { CategoryView } from '@/core/categories';
 import type { Channel, Item } from '@/core/models';
 import { t } from '@/i18n';
 import { navigate } from '@/navigation/router';
-import { hasCatchup, isFavoriteCategory, isItemLocked, viewOfItem } from '@/state/library';
+import { hasCatchup, isFavoriteCategory, isItemLocked, nowNext, viewOfItem } from '@/state/library';
 import { play, type PlaybackTarget } from '@/state/player';
-import { addToList, createList, isFavorite, isWatched, setWatched, toggleFavorite, toggleFavoriteCategory, user } from '@/state/user';
-import { openCatchup } from './catchup';
+import { addToList, createList, isFavorite, isWatched, removeFromHistory, setWatched, toggleFavorite, toggleFavoriteCategory, user } from '@/state/user';
+import { openCatchup, playCatchup } from './catchup';
 import { promptPin, promptText, showMenu, type MenuOption } from './Dialog';
 import { toast } from './ui-state';
 
@@ -89,7 +89,21 @@ export function itemMenu(item: Item, extra: MenuOption[] = []): void {
     },
   ];
   if (item.kind !== 'live') options.push(watchedOption(item));
-  else if (hasCatchup(item)) options.unshift({ label: t('catchup.title'), onSelect: () => openCatchup(item) });
+  else if (hasCatchup(item)) {
+    options.unshift({ label: t('catchup.title'), onSelect: () => openCatchup(item) });
+    // The programme on now, from its first minute.
+    const now = nowNext(item).now;
+    if (now && now.start < Date.now() - 60000) options.unshift({ label: t('catchup.restart', { title: now.title }), onSelect: () => playCatchup(item, now) });
+  }
+  if (user.get().data.history.some((h) => h.key === item.key)) {
+    options.push({
+      label: t('history.remove'),
+      onSelect: () => {
+        removeFromHistory(item.key);
+        toast(t('history.removed'));
+      },
+    });
+  }
   if (view) {
     options.push({
       label: t('item.goToCategory', { name: view.name }),

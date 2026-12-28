@@ -252,11 +252,14 @@ const events = {
 function videoDuration(): number {
   const { target } = player.get();
   if (target && target.kind === 'catchup') return (target.programme.end - target.programme.start) / 1000;
+  // Closed while the app was in the background: what it was.
+  if (reloadFrom !== null) return player.get().duration;
   return engine ? engine.duration() : 0;
 }
 
 /** Position in the video, in seconds. */
 function videoTime(): number {
+  if (reloadFrom !== null) return reloadFrom;
   return engine ? engine.time() + catchupBase : 0;
 }
 
@@ -270,8 +273,10 @@ function followingEpisode(dir = 1): Episode | undefined {
 function announceNext(time: number, duration: number): number | null {
   const left = (duration - time) / (player.get().speed || 1);
   if (left > NEXT_UP + 5) nextCancelled = false; // went back after cancelling
-  if (nextCancelled || !(duration > 60) || left <= 0 || left > NEXT_UP) return null;
-  return user.get().data.settings.autoplayNext && followingEpisode() ? Math.ceil(left) : null;
+  // Not gone at the very end: players report the full length just before they say it has ended,
+  // and the countdown would start over on the last picture.
+  if (nextCancelled || !(duration > 60) || left > NEXT_UP) return null;
+  return user.get().data.settings.autoplayNext && followingEpisode() ? Math.max(1, Math.ceil(left)) : null;
 }
 
 /** "Cancel" on the announcement: the episode plays to its end, then the player closes. */
@@ -524,8 +529,9 @@ function saveProgress() {
   const st = player.get();
   if (!st.target || !engine || !playedThisSession) return;
   const key = resumeKey(st.target);
-  const dur = engine.duration();
-  const pos = engine.time();
+  // Closed in the background: where it was, or where the user moved it since.
+  const dur = reloadFrom !== null ? st.duration : engine.duration();
+  const pos = reloadFrom !== null ? reloadFrom : engine.time();
   if (!key || !(dur > 0) || !(pos >= 0)) return;
   // Still before the position we started from: the jump to it hasn't happened yet.
   if (loadStart > 30 && pos < loadStart - 30 && Date.now() - loadedAt < 60000) return;
@@ -548,6 +554,14 @@ function droppedEarly(st: PlayerState): boolean {
 function onEnded() {
   const st = player.get();
   saveProgress();
+  // A programme still on air, watched from its start, ends where live TV is: carry on live.
+  if (st.target && st.target.kind === 'catchup' && playedThisSession) {
+    const { channel, programme } = st.target;
+    if (programme.end > Date.now() && programme.start + st.time * 1000 > Date.now() - 180000) {
+      play({ kind: 'live', channel, list: [channel] }).catch((e) => console.warn('play failed', e));
+      return;
+    }
+  }
   if (droppedEarly(st)) return reconnect();
   if (!st.target) return;
   if (user.get().data.settings.autoplayNext && !nextCancelled && followingEpisode()) {
@@ -701,8 +715,18 @@ export function seekTo(seconds: number): void {
   // From here on the user's choice counts, not where the video was started.
   loadStart = 0;
   lastProgressAt = seekedAt = Date.now();
-  const { target } = player.get();
-  if (target && target.kind === 'catchup') {
+  const { target, status } = player.get();
+  // Going back in an episode that has ended: the next one no longer starts by itself.
+  clearInterval(nextTimer);
+  nextTimer = undefined;
+  if (player.get().nextIn !== null) player.set({ nextIn: null });
+  if (reloadFrom !== null) {
+    // Closed in the background and paused: Play opens it from there.
+    reloadFrom = seconds;
+    player.set({ time: seconds });
+    return;
+  }
+  if ((target && target.kind === 'catchup') || status === 'ended') {
     load(seconds);
     return;
   }
@@ -827,6 +851,7 @@ export function setAspect(mode: Aspect): void {
 document.addEventListener('visibilitychange', () => {
   if (!engine || !player.get().target) return;
   if (document.hidden) {
+    commitScrub(); // a jump still waiting must not open the stream later, in the background
     saveProgress();
     // Neither a reconnect nor a channel change may start the stream in the background.
     clearTimeout(reconnectTimer);

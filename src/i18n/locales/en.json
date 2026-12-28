@@ -186,7 +186,10 @@
     "add": "Add to favorites",
     "remove": "Remove from favorites",
     "added": "Added to favorites",
-    "removed": "Removed from favorites"
+    "removed": "Removed from favorites",
+    "moveTop": "Move to the top of favorites",
+    "moveUp": "Move up in favorites",
+    "moveDown": "Move down in favorites"
   },
   "lists": {
     "addTo": "Add to a list",
@@ -444,7 +447,7 @@
     "green": "Green"
   },
   "backup": {
-    "intro": "Save your sources, profiles, favorites, lists, history and settings to a USB drive, and restore them on this or another TV.",
+    "intro": "Save your sources, profiles, favorites, lists, history and settings to a USB drive, and restore them on this or another TV. The file holds your provider passwords and the parental PIN as plain text: keep the drive private.",
     "export": "Save a backup",
     "exportDesc": "Writes {name} to the USB drive",
     "import": "Restore a backup",
@@ -531,7 +534,9 @@
   "catchup": {
     "title": "Catch-up TV",
     "loading": "Loading past programmes…",
-    "none": "No past programme available for this channel"
+    "none": "No past programme available for this channel",
+    "restart": "Watch from the start: {title}",
+    "restartNow": "Watch from the start"
   },
   "sleep": {
     "title": "Sleep timer",
@@ -554,5 +559,9 @@
     "dropped": "Dropped frames",
     "waits": "Waits for data",
     "reloads": "Reconnections"
+  },
+  "history": {
+    "remove": "Remove from history",
+    "removed": "Removed from history"
   }
 }

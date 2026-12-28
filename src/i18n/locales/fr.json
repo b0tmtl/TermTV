@@ -186,7 +186,10 @@
     "add": "Ajouter aux favoris",
     "remove": "Retirer des favoris",
     "added": "Ajouté aux favoris",
-    "removed": "Retiré des favoris"
+    "removed": "Retiré des favoris",
+    "moveTop": "Placer en tête des favoris",
+    "moveUp": "Monter dans les favoris",
+    "moveDown": "Descendre dans les favoris"
   },
   "lists": {
     "addTo": "Ajouter à une liste",
@@ -444,7 +447,7 @@
     "green": "Vert"
   },
   "backup": {
-    "intro": "Enregistrez vos sources, profils, favoris, listes, historique et paramètres sur une clé USB, puis restaurez-les sur ce téléviseur ou un autre.",
+    "intro": "Enregistrez vos sources, profils, favoris, listes, historique et paramètres sur une clé USB, puis restaurez-les sur ce téléviseur ou un autre. Le fichier contient les mots de passe de vos fournisseurs et le code parental en clair : gardez la clé en lieu sûr.",
     "export": "Enregistrer une sauvegarde",
     "exportDesc": "Écrit {name} sur la clé USB",
     "import": "Restaurer une sauvegarde",
@@ -531,7 +534,9 @@
   "catchup": {
     "title": "Replay TV",
     "loading": "Chargement des programmes passés…",
-    "none": "Aucun programme passé disponible pour cette chaîne"
+    "none": "Aucun programme passé disponible pour cette chaîne",
+    "restart": "Revoir depuis le début : {title}",
+    "restartNow": "Revoir depuis le début"
   },
   "sleep": {
     "title": "Minuterie d'arrêt",
@@ -554,5 +559,9 @@
     "dropped": "Images perdues",
     "waits": "Attentes de données",
     "reloads": "Reconnexions"
+  },
+  "history": {
+    "remove": "Retirer de l'historique",
+    "removed": "Retiré de l'historique"
   }
 }

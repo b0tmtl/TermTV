@@ -127,7 +127,7 @@ export function App() {
     <div class="shell">
       {backdrop && <div class="backdrop" />}
       {showSidebar && <Sidebar route={route} />}
-      <div class={'screen' + (showSidebar ? '' : ' full')} ref={screenRef} data-focus-memory="" key={screenKey}>
+      <div class={'screen' + (showSidebar ? '' : ' full')} ref={screenRef} data-focus-memory="" data-focus-column="" key={screenKey}>
         {renderRoute(route, partial)}
       </div>
       {dialogs.map((d) => (

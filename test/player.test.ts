@@ -37,7 +37,7 @@ vi.mock('@/state/user', () => ({
   user: { get: () => ({ data: { settings: h.settings, history: h.watched } }) },
 }));
 
-import { applySettings, cancelNext, play, playbackInfo, player, recallChannel, retry, selectText, seekTo, setAspect, setSpeed, stop, togglePause, zap } from '@/state/player';
+import { applySettings, cancelNext, play, playbackInfo, player, recallChannel, retry, scrubStep, selectText, seekBy, seekTo, setAspect, setSpeed, stop, togglePause, zap } from '@/state/player';
 
 const list = ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key, sourceId: 's' })) as any[];
 const live = (i: number) => play({ kind: 'live', channel: list[i], list });
@@ -434,6 +434,29 @@ describe('next episode', () => {
     expect(episode()).toBe('e2');
   });
 
+  it('does not start a second countdown when the player reports the full length before the end', () => {
+    start();
+    for (let t = 990; t <= 1000; t++) at(t);
+    expect(player.get().nextIn).toBe(1);
+    h.engine.events.status('ended');
+    expect(episode()).toBe('e2');
+  });
+
+  it('stays on the episode when the user goes back during the countdown', () => {
+    start();
+    at(960);
+    h.engine.events.status('ended');
+    expect(player.get().nextIn).toBe(10);
+    seekTo(800);
+    expect(player.get().nextIn).toBeNull();
+    // It had ended: opened again from there.
+    expect(h.engine.starts[h.engine.starts.length - 1]).toBe(800);
+    h.engine.events.status('playing');
+    at(801);
+    vi.advanceTimersByTime(15000);
+    expect(episode()).toBe('e1');
+  });
+
   it('is not announced for the last one', () => {
     start();
     play({ kind: 'episode', series: { key: 'x', sourceId: 's' } as any, episode: eps[1], episodes: eps });
@@ -470,6 +493,25 @@ describe('catch-up', () => {
     expect(h.engine.loads[1]).toBe('a/timeshift/600-3600');
     h.engine.events.time(4);
     expect(player.get().time).toBe(604);
+  });
+
+  it('carries on with live TV when a programme still on air catches up with it', () => {
+    stop();
+    const now = 86400000;
+    play({ kind: 'catchup', channel: list[0], programme: { channelEpgId: 'x', start: now - 1800000, end: now + 1800000, title: 'Match' } });
+    h.engine.events.status('playing');
+    h.engine.events.time(5);
+    h.engine.events.time(40);
+    // Far from live: the connection dropped, it is opened again there.
+    h.engine.events.status('ended');
+    expect(player.get().target!.kind).toBe('catchup');
+    // Jumped near the end of what was broadcast, and it ends: that is live.
+    seekTo(1700);
+    h.engine.events.status('playing');
+    h.engine.events.time(5);
+    h.engine.events.time(40);
+    h.engine.events.status('ended');
+    expect(player.get().target).toMatchObject({ kind: 'live', channel: { key: 'a' } });
   });
 
   it('leaves no history or resume point', () => {
@@ -509,6 +551,31 @@ describe('in the background, with a player the TV may shut down', () => {
     expect(player.get().status).toBe('paused');
     togglePause();
     expect(h.engine.starts).toEqual([1800]);
+  });
+
+  it('can be moved while it waits: the closed player knows no length', () => {
+    h.engine.events.status('paused');
+    leave(true);
+    h.engine.dur = h.engine.pos = 0;
+    leave(false);
+    scrubStep(1);
+    expect(player.get().scrub).toBe(1810);
+    vi.advanceTimersByTime(1000);
+    seekBy(60);
+    expect(player.get().time).toBe(1870);
+    expect(h.engine.starts).toEqual([]);
+    togglePause();
+    expect(h.engine.starts).toEqual([1870]);
+  });
+
+  it('applies a jump that was still waiting, without opening the stream in the background', () => {
+    h.engine.pos = 1800;
+    scrubStep(1);
+    leave(true);
+    vi.advanceTimersByTime(5000);
+    expect(h.engine.starts).toEqual([]);
+    leave(false);
+    expect(h.engine.starts).toEqual([1810]);
   });
 });
 

@@ -11,7 +11,7 @@ import {
 } from '@/state/library';
 import { play, player, setWindow, stop } from '@/state/player';
 import { useStore } from '@/state/store';
-import { updateCategoryPrefs, updateData, user } from '@/state/user';
+import { moveFavorite, updateCategoryPrefs, updateData, user } from '@/state/user';
 import { Img, Prompt } from '@/ui/Cards';
 import { showMenu, type MenuOption } from '@/ui/Dialog';
 import { askPin, favoriteToggle, itemMenu, unlockIfNeeded, favoriteCategoryOption, favoriteCategoryToggle } from '@/ui/actions';
@@ -86,6 +86,24 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
   const [epg, setEpg] = useState<Programme[]>([]);
   const hole = useRef<HTMLDivElement>(null);
   const catTimer = useRef<ReturnType<typeof setTimeout>>();
+  // Favorites moved by hand: the list starts over on the channel that moved.
+  const [favOrder, setFavOrder] = useState(0);
+
+  /** In Favorites, the order is the user's: it is also the order of channel up / down. */
+  const moveOptions = (ch: Channel, i: number): MenuOption[] => {
+    if (!cat || cat.id !== FAV_ID || channels.length < 2) return [];
+    const keys = channels.map((c) => c.key);
+    const labels = { top: t('fav.moveTop'), up: t('fav.moveUp'), down: t('fav.moveDown') };
+    const move = (where: 'top' | 'up' | 'down', to: number) => ({
+      label: labels[where],
+      onSelect: () => {
+        setRestore({ fid: 'lch:' + to, item: ch.key });
+        moveFavorite(ch.key, where, keys);
+        setFavOrder((n) => n + 1);
+      },
+    });
+    return (i > 0 ? [move('up', i - 1), move('top', 0)] : []).concat(i < channels.length - 1 ? [move('down', i + 1)] : []);
+  };
 
   // Preview window follows the hole in the layout.
   const placeWindow = () => {
@@ -193,7 +211,7 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
 
   return (
     <div class="live">
-      <div class="col-cats">
+      <div class="col-cats" data-focus-column="">
         <div class="col-head">
           <span class="accent"><Glyph n="prompt" /></span> ~/live <span class="dim">ls</span>
         </div>
@@ -235,13 +253,13 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
           )}
         />
       </div>
-      <div class="col-chans">
+      <div class="col-chans" data-focus-column="">
         <div class="col-head ellipsis">
           <span class="accent"><Glyph n="prompt" /></span> {cat.name} <span class="faint">({channels.length})</span>
         </div>
         {channels.length ? (
           <VGrid
-            key={cat.id + '|' + data.categories.live.itemSort}
+            key={cat.id + '|' + data.categories.live.itemSort + '|' + favOrder}
             id="lch"
             items={channels}
             columns={1}
@@ -253,7 +271,7 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
             onKey={(k, i) => {
               const ch = channels[i];
               if (k.key === 'red') return favoriteToggle(ch), true;
-              if (k.key === 'yellow' || k.key === 'menu') return itemMenu(ch), true;
+              if (k.key === 'yellow' || k.key === 'menu') return itemMenu(ch, moveOptions(ch, i)), true;
               if (k.key === 'green') return sortMenu(), true;
               if (k.key === 'left') return focusById(`lc:${catIdx}`), true;
               return false;

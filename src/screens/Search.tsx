@@ -176,7 +176,7 @@ export function SearchScreen(props: { scope?: string; q?: string }) {
         return false;
       })}
     >
-      <div class="left">
+      <div class="left" data-focus-column="">
         <Prompt path="~/search" cmd={`grep -ri "${q}"`} small />
         <div class="query">
           {q ? q : <span class="ph">{t('search.placeholder')}</span>}
@@ -215,7 +215,7 @@ export function SearchScreen(props: { scope?: string; q?: string }) {
           </div>
         )}
       </div>
-      <div class="right">{results()}</div>
+      <div class="right" data-focus-column="">{results()}</div>
     </div>
   );
 }

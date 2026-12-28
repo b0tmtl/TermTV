@@ -137,7 +137,7 @@ export function VodScreen({ kind, categoryId }: { kind: 'movie' | 'series'; cate
 
   return (
     <div class="live">
-      <div class="col-cats">
+      <div class="col-cats" data-focus-column="">
         <div class="col-head">
           <span class="accent"><Glyph n="prompt" /></span> {kind === 'movie' ? '~/movies' : '~/series'} <span class="dim">ls</span>
         </div>
@@ -178,7 +178,7 @@ export function VodScreen({ kind, categoryId }: { kind: 'movie' | 'series'; cate
           )}
         />
       </div>
-      <div style={{ flex: 1, padding: '26px 0 0 40px', overflow: 'hidden' }}>
+      <div style={{ flex: 1, padding: '26px 0 0 40px', overflow: 'hidden' }} data-focus-column="">
         <div class="col-head ellipsis" style={{ padding: '0 0 16px' }}>
           <span class="accent"><Glyph n="prompt" /></span> {cat.name} <span class="faint">({items.length})</span>
         </div>

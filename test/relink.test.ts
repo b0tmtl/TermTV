@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { relinker } from '@/core/relink';
 import { parseM3U } from '@/providers/m3u';
-import { defaultProfileData, mapItemKeys } from '@/state/user';
+import { defaultProfileData, mapItemKeys, type ProfileData } from '@/state/user';
 
 const ch = (name: string, url = name) => `#EXTINF:-1 group-title="TV",${name}\nhttp://h/${url}.ts\n`;
 const film = (name: string) => `#EXTINF:-1 group-title="Films",${name}\nhttp://h/movie/u/p/${name.length}${name[0]}.mkv\n`;
@@ -40,8 +40,9 @@ describe('M3U keys', () => {
 });
 
 describe('relinker', () => {
-  const old = positional(lib(ch('CNN'), ch('BBC'), film('Dune'), ep(1), ep(2)));
+  const old = positional(lib(ch('CNN'), ch('BBC'), film('Dune'), film('Heat'), ep(1), ep(2)));
   const now = lib(ch('New one'), ch('CNN'), ch('BBC World', 'BBC'), film('Dune'), ep(1), ep(2));
+  const movieKey = (l: typeof now, n: string) => (l.movies.find((m) => m.name === n) || { key: '?' }).key;
 
   it('moves position-based keys to the same titles', () => {
     const map = relinker('s', old, now);
@@ -58,21 +59,57 @@ describe('relinker', () => {
     for (const k of [now.live[0].key, 'other:live:l0', 's:live:gone']) expect(map(k)).toBe(k);
   });
 
-  it('uses the position when the library they come from is gone (restored backup)', () => {
+  it('never gives a title that is gone to the one now at its old position', () => {
+    // "Heat" (m3) left the playlist; a later playlist has another film at position 3.
+    const later = lib(ch('CNN'), ch('BBC'), film('Dune'), film('Alien'), ep(1));
+    let d: ProfileData = { ...defaultProfileData(), favorites: ['s:movie:m3', 's:live:l77'], resume: { 's:movie:m3': { pos: 3000, dur: 6000, at: 1 }, 's:series:e250': { pos: 1, dur: 2, at: 1 } } };
+    d = mapItemKeys(d, relinker('s', old, now)) || d;
+    // Keys the saved playlist did not know are dropped; "Heat" keeps the key its name gives.
+    expect(d.favorites).toHaveLength(1);
+    expect(d.favorites[0]).not.toMatch(/:m\d+$/);
+    expect(Object.keys(d.resume)).toEqual(d.favorites);
+    const kept = d.favorites[0];
+    d = mapItemKeys(d, relinker('s', now, later)) || d;
+    expect(d.favorites).toEqual([kept]);
+    expect(later.movies.map((m) => m.key)).not.toContain(kept);
+    // It comes back: the favorite is on it again.
+    const back = lib(film('Heat'), ch('CNN'));
+    d = mapItemKeys(d, relinker('s', later, back)) || d;
+    expect(d.favorites).toEqual([movieKey(back, 'Heat')]);
+  });
+
+  it('keeps two channels of one name apart when their order changes', () => {
+    const cnn = (place: string) => `#EXTINF:-1 group-title="${place}",CNN\nhttp://h/${place}.ts\n`;
+    const a = lib(cnn('us'), cnn('uk'));
+    const url = (l: typeof a, k: string) => (l.live.find((c) => c.key === k) || { url: 'none' }).url;
+    const [us, uk] = a.live.map((c) => c.key);
+    const swapped = lib(cnn('uk'), cnn('us'));
+    const map = relinker('s', a, swapped);
+    expect([url(swapped, map(us)), url(swapped, map(uk))]).toEqual(['http://h/us.ts', 'http://h/uk.ts']);
+    expect(mapItemKeys({ ...defaultProfileData(), favorites: [us, uk] }, map)!.favorites).toHaveLength(2);
+    // The first one is removed: the other keeps its favorite.
+    const one = lib(cnn('uk'));
+    expect(url(one, relinker('s', a, one)(uk))).toBe('http://h/uk.ts');
+  });
+
+  it('goes by position only for keys of an older backup', () => {
     const same = lib(ch('CNN'), ch('BBC'), film('Dune'));
-    const map = relinker('s', undefined, same);
-    expect(map('s:live:l1')).toBe(same.live[1].key);
-    expect(map('s:movie:m2')).toBe(same.movies[0].key);
+    for (const before of [undefined, same]) {
+      const map = relinker('s', before, same);
+      expect(map('s:live:l1')).toBe(same.live[1].key);
+      expect(map('s:movie:m2')).toBe(same.movies[0].key);
+      expect(map('s:live:l-gone')).toBe('s:live:l-gone');
+    }
   });
 
   it('updates every list of a profile', () => {
-    const d = { ...defaultProfileData(), favorites: ['a', 'b', 'c'], lists: [{ id: '1', name: 'x', items: ['a'] }], resume: { a: { pos: 1, dur: 2, at: 3 } }, watched: { b: 5 } };
-    d.history = [{ key: 'z', kind: 'series', episodeKey: 'a', at: 2 }, { key: 'b', kind: 'live', at: 1 }];
-    const out = mapItemKeys(d, (k) => (k === 'a' || k === 'c' ? 'A' : k))!;
+    const d = { ...defaultProfileData(), favorites: ['a', 'b', 'c', 'x'], lists: [{ id: '1', name: 'x', items: ['a'] }], resume: { a: { pos: 1, dur: 2, at: 3 }, x: { pos: 1, dur: 2, at: 3 } }, watched: { b: 5 } };
+    d.history = [{ key: 'z', kind: 'series', episodeKey: 'a', at: 2 }, { key: 'b', kind: 'live', at: 1 }, { key: 'x', kind: 'movie', at: 1 }, { key: 'y', kind: 'series', episodeKey: 'x', at: 1 }];
+    const out = mapItemKeys(d, (k) => (k === 'a' || k === 'c' ? 'A' : k === 'x' ? '' : k))!;
     expect(out.favorites).toEqual(['A', 'b']);
     expect(out.lists[0].items).toEqual(['A']);
     expect(out.resume).toEqual({ A: { pos: 1, dur: 2, at: 3 } });
-    expect(out.history.map((h) => [h.key, h.episodeKey])).toEqual([['z', 'A'], ['b', undefined]]);
+    expect(out.history.map((h) => [h.key, h.episodeKey])).toEqual([['z', 'A'], ['b', undefined], ['y', undefined]]);
     expect(mapItemKeys(d, (k) => k)).toBeNull();
   });
 });

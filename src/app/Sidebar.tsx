@@ -31,7 +31,7 @@ export function Sidebar({ route }: { route: Route }) {
   const profile = useStore(user, (s) => s.profiles.find((p) => p.id === s.activeProfileId));
   const active = activeId(route);
   return (
-    <div class={'sidebar' + (expanded ? ' expanded' : '')} data-focus-memory="">
+    <div class={'sidebar' + (expanded ? ' expanded' : '')} data-focus-memory="" data-focus-column="">
       <div class="logo">
         <div class="mark">&gt;_</div>
         <div class="word">TermTV</div>

@@ -5,6 +5,7 @@
 // ("Show S01 E02") are grouped into series.
 
 import type { Category, Channel, Episode, Movie, Series } from '@/core/models';
+import { hash, nameId } from '@/core/name-id';
 import { itemKey } from '@/core/models';
 
 export interface M3UEntry {
@@ -157,19 +158,6 @@ export interface M3ULibrary {
   epgUrls: string[];
 }
 
-/** 64-bit text hash as a short id. */
-function hash(s: string): string {
-  let a = 0x811c9dc5;
-  let b = 0x1b873593;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    a = Math.imul(a ^ c, 0x01000193);
-    b = Math.imul(b ^ c, 0x5bd1e995);
-    b ^= b >>> 15;
-  }
-  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
-}
-
 /** Collects parsed entries into the normalized model. */
 export class M3UCollector {
   private lib: M3ULibrary = { categories: [], live: [], movies: [], series: [], episodes: {}, epgUrls: [] };
@@ -186,7 +174,7 @@ export class M3UCollector {
    * address) tells the next ones apart.
    */
   private id(prefix: string, name: string, more: string): string {
-    const base = prefix + '-' + hash(name.trim().toLowerCase());
+    const base = nameId(prefix, name);
     let id = base;
     if (this.ids.has(id)) id = base + '-' + hash(more);
     for (let k = 2; this.ids.has(id); k++) id = base + '-' + hash(more) + '-' + k;

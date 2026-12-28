@@ -182,8 +182,19 @@ function refreshIfThere(sourceId: string): void {
 /** The guide after a library refresh; not during a video, unless there is no guide for now. */
 function refreshEpgSoon(source: Source): void {
   const e = sourceEpgs.get(source.id);
-  if (e && e.to > Date.now() + 3600000) whenNotPlaying(() => refreshEpg(source));
-  else refreshEpg(source);
+  const left = e ? e.to - Date.now() - 3600000 : 0;
+  if (left <= 0) return void refreshEpg(source);
+  // Live TV can stay open all evening: the guide in memory must not run out meanwhile.
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    const src = enabledSources().filter((s) => s.id === source.id)[0];
+    if (src) refreshEpg(src);
+  };
+  const timer = setTimeout(go, left);
+  whenNotPlaying(go);
 }
 
 /** Sections the server didn't answer for: keep the ones of the last refresh. */
@@ -273,9 +284,17 @@ export async function refreshSource(source: Source): Promise<boolean> {
       failed = res.library.failed || [];
       sourceLibs.set(source.id, failed.length ? withKeptSections(res.library, sourceLibs.get(source.id)) : res.library);
     }
-    if (source.config.type === 'm3u') {
-      const lib = sourceLibs.get(source.id)!;
-      remapItemKeys(relinker(source.id, unchanged ? undefined : current, lib)).catch((e) => console.warn('favorites not updated', e));
+    // Same playlist as the saved one: every saved key means what it meant.
+    if (source.config.type === 'm3u' && !unchanged) {
+      const map = relinker(source.id, current, sourceLibs.get(source.id)!);
+      remapItemKeys(map).catch((e) => console.warn('favorites not updated', e));
+      // Channels matched to the guide by name are listed by key too.
+      const epg = sourceEpgs.get(source.id);
+      if (epg) {
+        const matched: Record<string, string> = {};
+        for (const k of Object.keys(epg.matched)) matched[map(k) || k] = epg.matched[k];
+        epg.matched = matched;
+      }
     }
     libraryState.set((s) => {
       const errors = { ...s.errors };
@@ -292,7 +311,10 @@ export async function refreshSource(source: Source): Promise<boolean> {
     }
     combine();
     // The worker holds what it downloaded; with kept sections it needs the whole.
-    persist('library', source.id, failed.length ? sourceLibs.get(source.id) : undefined).then(() => refreshEpgSoon(source));
+    // A first load with a section missing is not saved: the next launch asks for all of it again,
+    // instead of showing "no movies" from then on without a word.
+    if (failed.length && !current) refreshEpgSoon(source);
+    else persist('library', source.id, failed.length ? sourceLibs.get(source.id) : undefined).then(() => refreshEpgSoon(source));
     return true;
   } catch (e) {
     done();
@@ -440,6 +462,15 @@ export function itemsInView(view: CategoryView, sort?: ItemSort): Item[] {
     itemCache.set(ck, list);
   }
   return list;
+}
+
+/** What depends on the watch history: suggestions, and categories sorted by what is watched most. */
+function historyChanged(): void {
+  const prefs = user.get().data.categories;
+  if (prefs.live.sort === 'mostWatched' || prefs.movie.sort === 'mostWatched' || prefs.series.sort === 'mostWatched') return derivedCache.clear();
+  derivedCache.forEach((_v, k) => {
+    if (k === 'watchPerCat' || k.lastIndexOf('suggest|', 0) === 0) derivedCache.delete(k);
+  });
 }
 
 export function invalidateItemCache(): void {
@@ -945,6 +976,14 @@ export function updateSearchFilters(): void {
       any = true;
     }
   });
+  searchWorker().call({ type: 'exclude', mask: any ? mask : null }).catch(() => undefined);
+  updateSearchBoosts();
+}
+
+/** Favorites and recently watched titles come first in results. */
+function updateSearchBoosts(): void {
+  if (!docItems.length) return;
+  const s = user.get();
   const boosts: Array<[number, number]> = [];
   s.data.favorites.forEach((k) => {
     const d = docIndexByKey.get(k);
@@ -954,7 +993,6 @@ export function updateSearchFilters(): void {
     const d = docIndexByKey.get(h.key);
     if (d !== undefined) boosts.push([d, Math.max(2, 10 - i / 10)]);
   });
-  searchWorker().call({ type: 'exclude', mask: any ? mask : null }).catch(() => undefined);
   searchWorker().call({ type: 'boost', boosts }).catch(() => undefined);
 }
 
@@ -1012,6 +1050,7 @@ let lastData = user.get().data;
 let lastApp = user.get().app;
 let lastUnlocked = user.get().unlocked;
 let filterTimer: ReturnType<typeof setTimeout> | undefined;
+let boostTimer: ReturnType<typeof setTimeout> | undefined;
 let unhideTimer: ReturnType<typeof setTimeout> | undefined;
 user.subscribe((s) => {
   if (s.data.categories !== lastData.categories) {
@@ -1031,12 +1070,18 @@ user.subscribe((s) => {
   const d = s.data;
   const o = lastData;
   if (
-    d.categories !== o.categories || d.favorites !== o.favorites || d.history !== o.history || d.locked !== o.locked ||
-    d.favoriteCategories !== o.favoriteCategories || d.settings !== o.settings || s.app !== lastApp || s.unlocked !== lastUnlocked
+    d.categories !== o.categories || d.locked !== o.locked || d.favoriteCategories !== o.favoriteCategories ||
+    d.settings !== o.settings || s.app !== lastApp || s.unlocked !== lastUnlocked
   ) {
     derivedCache.clear();
     clearTimeout(filterTimer);
     filterTimer = setTimeout(updateSearchFilters, 300);
+  } else if (d.favorites !== o.favorites || d.history !== o.history) {
+    // A favorite or a title just watched changes no list of titles. Starting every one of them
+    // over, with 100,000 titles, froze the remote for a moment after each star or each video.
+    if (d.history !== o.history) historyChanged();
+    clearTimeout(boostTimer);
+    boostTimer = setTimeout(updateSearchBoosts, 300);
   }
   lastData = s.data;
   lastApp = s.app;
@@ -1075,6 +1120,7 @@ interface HomeSnapshot {
 
 let snapshot: HomeSnapshot | null = null;
 let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+let snapshotWaiting = false;
 
 const snapshotName = () => 'home-' + (user.get().activeProfileId || 'default');
 
@@ -1099,7 +1145,13 @@ function scheduleSnapshot(): void {
   if (snapshot || !byKey.size) return;
   clearTimeout(snapshotTimer);
   snapshotTimer = setTimeout(() => {
-    saveSnapshot().catch((e) => console.warn('home snapshot failed', e));
+    // Not over a video: it scans the library, and the remote would not answer meanwhile.
+    if (snapshotWaiting) return;
+    snapshotWaiting = true;
+    whenNotPlaying(() => {
+      snapshotWaiting = false;
+      saveSnapshot().catch((e) => console.warn('home snapshot failed', e));
+    });
   }, 8000);
 }
 

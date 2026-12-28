@@ -6,7 +6,8 @@
 //   3. global handlers (Back -> router).
 // Layers isolate dialogs: arrows never leave the top layer, and closing it restores focus.
 // Containers marked `data-focus-memory` remember their last focused child, so coming back to the
-// sidebar or a row lands where you left it.
+// sidebar or a row lands where you left it. Up and Down never leave a `data-focus-column`: from the
+// top row of a screen, Up used to land in the sidebar, which sits higher on the screen.
 
 import type { KeyInfo } from '@/platform/tv';
 
@@ -295,7 +296,12 @@ export function findNext(from: HTMLElement, dir: Dir, root: HTMLElement): HTMLEl
   const fcy = fr.top + fr.height / 2;
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
-  const all = root.querySelectorAll('[data-focus]');
+  let column: Element | null = null;
+  if (dir === 'up' || dir === 'down') {
+    for (column = from.parentElement; column && column !== root && !column.hasAttribute('data-focus-column'); column = column.parentElement);
+    if (column === root) column = null;
+  }
+  const all = (column || root).querySelectorAll('[data-focus]');
   for (let i = 0; i < all.length; i++) {
     const el = all[i] as HTMLElement;
     if (el === from || el.hasAttribute('data-focus-skip')) continue;

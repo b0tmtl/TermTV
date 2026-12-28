@@ -303,6 +303,32 @@ export function toggleFavorite(key: string): boolean {
   return !fav;
 }
 
+/** Moves a favorite among the ones listed with it (`shown`: their keys, in the order on screen). */
+export function moveFavorite(key: string, where: 'top' | 'up' | 'down', shown: string[]): void {
+  const at = shown.indexOf(key);
+  const other = where === 'top' ? shown[0] : shown[at + (where === 'up' ? -1 : 1)];
+  if (at < 0 || !other || other === key) return;
+  updateData((d) => {
+    const list = d.favorites.filter((k) => k !== key);
+    const i = list.indexOf(other);
+    if (i < 0) return {};
+    list.splice(where === 'down' ? i + 1 : i, 0, key);
+    return { favorites: list };
+  });
+}
+
+/** Takes a title out of "Continue watching" / "Recently watched", with its resume point. */
+export function removeFromHistory(key: string): void {
+  updateData((d) => {
+    const gone = d.history.filter((h) => h.key === key);
+    if (!gone.length) return {};
+    const resume = { ...d.resume };
+    delete resume[key];
+    for (const h of gone) if (h.episodeKey) delete resume[h.episodeKey];
+    return { history: d.history.filter((h) => h.key !== key), resume };
+  });
+}
+
 export function addToList(listId: string, key: string): void {
   updateData((d) => ({
     lists: d.lists.map((l) => (l.id === listId && l.items.indexOf(key) < 0 ? { ...l, items: [key].concat(l.items) } : l)),
@@ -381,22 +407,31 @@ export function mapItemKeys(d: ProfileData, map: (key: string) => string): Profi
     if (n !== k) changed = true;
     return n;
   };
+  // '' = the key is dropped.
   const unique = (list: string[]) => {
-    const seen = new Set<string>();
+    const seen = new Set<string>(['']);
     return list.map(m).filter((k) => !seen.has(k) && !!seen.add(k));
   };
   const record = <T>(o: Record<string, T> | undefined) => {
     const out: Record<string, T> = {};
-    for (const k of Object.keys(o || {})) out[m(k)] = o![k];
+    for (const k of Object.keys(o || {})) {
+      const n = m(k);
+      // Two keys that are now one: the first one stays.
+      if (n && !(n in out)) out[n] = o![k];
+    }
     return out;
   };
-  const seen = new Set<string>();
+  const seen = new Set<string>(['']);
   const next: ProfileData = {
     ...d,
     favorites: unique(d.favorites),
     lists: d.lists.map((l) => ({ ...l, items: unique(l.items) })),
     history: d.history
-      .map((h) => ({ ...h, key: m(h.key), ...(h.episodeKey ? { episodeKey: m(h.episodeKey) } : {}) }))
+      .map((h) => {
+        const episodeKey = h.episodeKey ? m(h.episodeKey) : '';
+        const { episodeKey: _old, ...rest } = h;
+        return { ...rest, key: m(h.key), ...(episodeKey ? { episodeKey } : {}) };
+      })
       .filter((h) => !seen.has(h.key) && !!seen.add(h.key)),
     resume: record(d.resume),
     watched: record(d.watched),
