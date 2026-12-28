@@ -18,6 +18,10 @@ export function setPlaying(on: boolean): void {
   }, GRACE);
 }
 
+export function isPlaying(): boolean {
+  return playing;
+}
+
 /** Runs `fn` now, or once no video has been open for a few seconds. */
 export function whenNotPlaying(fn: () => void): void {
   if (playing) waiting.push(fn);

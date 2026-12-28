@@ -79,7 +79,7 @@ export function LiveScreen({ categoryId, channelKey }: { categoryId?: string; ch
   const catIdx = found >= 0 ? found : 0;
   const initialCat = catIdx;
   const cat = cats[catIdx];
-  const channels = useMemo(() => (cat ? channelsFor(cat.id) : []), [cat && cat.id, data.categories.live.itemSort, data.favorites, libraryState.get().version]);
+  const channels = useMemo(() => (cat ? channelsFor(cat.id) : []), [cat && cat.id, data.categories.live.itemSort, data.favorites, data.history.length, libraryState.get().version]);
   const initialChan = channelKey ? Math.max(0, channels.findIndex((c) => c.key === channelKey)) : 0;
   const [chanIdx, setChanIdx] = useState(initialChan);
   const focusedChannel = channels[Math.min(chanIdx, channels.length - 1)];

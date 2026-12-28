@@ -442,6 +442,13 @@ describe('next episode', () => {
     expect(episode()).toBe('e2');
   });
 
+  it('is not announced for the rest of an episode longer than the player said', () => {
+    start();
+    for (const t of [995, 1002, 1010, 1300]) at(t);
+    expect(player.get().nextIn).toBeNull();
+    expect(episode()).toBe('e1');
+  });
+
   it('stays on the episode when the user goes back during the countdown', () => {
     start();
     at(960);

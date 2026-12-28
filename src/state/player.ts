@@ -275,7 +275,8 @@ function announceNext(time: number, duration: number): number | null {
   if (left > NEXT_UP + 5) nextCancelled = false; // went back after cancelling
   // Not gone at the very end: players report the full length just before they say it has ended,
   // and the countdown would start over on the last picture.
-  if (nextCancelled || !(duration > 60) || left > NEXT_UP) return null;
+  // Well past the length the player gave: that length is wrong, the end is not near.
+  if (nextCancelled || !(duration > 60) || left > NEXT_UP || left < -3) return null;
   return user.get().data.settings.autoplayNext && followingEpisode() ? Math.max(1, Math.ceil(left)) : null;
 }
 

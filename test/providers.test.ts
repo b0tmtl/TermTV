@@ -2,6 +2,8 @@ import { M3UParser, classifyEntry, parseEpisodeName, parseM3U } from '@/provider
 import { XmltvParser, parseXmltvDate } from '@/providers/xmltv';
 import { XtreamClient, decodeBase64Text, normalizeServer, xtreamFromUrl } from '@/providers/xtream';
 import type { Programme } from '@/core/models';
+import { withKeptSections } from '@/core/sections';
+import type { SourceLibrary } from '@/workers/protocol';
 
 const PLAYLIST = `#EXTM3U url-tvg="http://epg.example/guide.xml.gz" x-tvg-url="http://epg2.example/e.xml"
 #EXTINF:-1 tvg-id="cnn.us" tvg-name="CNN" tvg-logo="http://logo/cnn.png" group-title="US | News" tvg-chno="206",US | CNN HD
@@ -157,5 +159,22 @@ describe('Xtream backup URLs', () => {
       throw new Error('Network error');
     });
     await expect(down.connect()).rejects.toThrow(/None of the 2 server URLs answered[\s\S]*a\.example[\s\S]*b\.example/);
+  });
+});
+
+describe('a section the server did not answer for', () => {
+  const part = (over: Partial<SourceLibrary>): SourceLibrary => ({ sourceId: 's', updatedAt: 1, categories: [], live: [], movies: [], series: [], epgUrls: [], ...over });
+  const film = { key: 's:movie:1' } as SourceLibrary['movies'][0];
+
+  it('is marked as never loaded on a first load, so the next launch asks again', () => {
+    const first = withKeptSections(part({ failed: ['series'] }), undefined);
+    expect(first.incomplete).toEqual(['series']);
+    expect(first.failed).toBeUndefined();
+    // Still failing, with another one this time: that one is kept from before, not "never loaded".
+    const second = withKeptSections(part({ failed: ['series', 'movie'] }), { ...first, movies: [film] });
+    expect(second.incomplete).toEqual(['series']);
+    expect(second.movies).toEqual([film]);
+    // It answers at last.
+    expect(withKeptSections(part({ failed: ['movie'] }), second).incomplete).toBeUndefined();
   });
 });

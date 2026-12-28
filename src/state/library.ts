@@ -16,7 +16,8 @@ import { parseBytes, unpackLibrary } from '@/workers/cache-codec';
 import type { EpgChannelRef, SearchBuildDocs, SourceEpg, SourceLibrary } from '@/workers/protocol';
 import { cacheState, deleteCache, loadCache, loadSmall, noteStage, saveCache, saveSmall, withTimeout } from './cache';
 import { createStore } from './store';
-import { whenNotPlaying } from './playing';
+import { isPlaying, whenNotPlaying } from './playing';
+import { withKeptSections } from '@/core/sections';
 import { hiddenInEveryProfile, remapItemKeys, updateCategoryPrefs, user } from './user';
 import { toast } from '@/ui/ui-state';
 import { t } from '@/i18n';
@@ -163,7 +164,7 @@ export async function initLibrary(): Promise<void> {
   for (const s of sources) cacheState.set((c) => (c.library[s.id] ? { library: { ...c.library, [s.id]: { ...c.library[s.id], decode: (c.library[s.id].decode || '') + ' · ready ' + combineMs + ' ms' } } } : {}));
   // The guide comes after the library is on screen: it can be as slow to read.
   await Promise.all(sources.map((s) => loadCachedEpg(s.id)));
-  const stale = sources.filter((s) => !sourceLibs.has(s.id) || user.get().app.refreshOnLaunch);
+  const stale = sources.filter((s) => !sourceLibs.has(s.id) || sourceLibs.get(s.id)!.incomplete || user.get().app.refreshOnLaunch);
   for (const s of stale) {
     // A video opened meanwhile gets the whole connection; the saved library is enough until its end.
     if (sourceLibs.has(s.id)) whenNotPlaying(() => refreshIfThere(s.id));
@@ -195,18 +196,6 @@ function refreshEpgSoon(source: Source): void {
   };
   const timer = setTimeout(go, left);
   whenNotPlaying(go);
-}
-
-/** Sections the server didn't answer for: keep the ones of the last refresh. */
-export function withKeptSections(lib: SourceLibrary, old: SourceLibrary | undefined): SourceLibrary {
-  const failed = lib.failed || [];
-  const out: SourceLibrary = { ...lib, failed: undefined };
-  if (!old) return out;
-  out.categories = lib.categories.concat(old.categories.filter((c) => failed.indexOf(c.kind) >= 0));
-  if (failed.indexOf('live') >= 0) out.live = old.live;
-  if (failed.indexOf('movie') >= 0) out.movies = old.movies;
-  if (failed.indexOf('series') >= 0) out.series = old.series;
-  return out;
 }
 
 async function loadCachedEpg(sourceId: string): Promise<void> {
@@ -284,10 +273,16 @@ export async function refreshSource(source: Source): Promise<boolean> {
       failed = res.library.failed || [];
       sourceLibs.set(source.id, failed.length ? withKeptSections(res.library, sourceLibs.get(source.id)) : res.library);
     }
-    // Same playlist as the saved one: every saved key means what it meant.
-    if (source.config.type === 'm3u' && !unchanged) {
+    if (source.config.type === 'm3u' && unchanged) {
+      // Same playlist: every saved key means what it meant. Only position keys of a backup made
+      // before 0.1.25 and restored since are looked up, while their positions are still right.
+      remapItemKeys(relinker(source.id, undefined, sourceLibs.get(source.id)!)).catch((e) => console.warn('favorites not updated', e));
+    } else if (source.config.type === 'm3u') {
       const map = relinker(source.id, current, sourceLibs.get(source.id)!);
-      remapItemKeys(map).catch((e) => console.warn('favorites not updated', e));
+      const remap = () => remapItemKeys(map).catch((e) => console.warn('favorites not updated', e));
+      remap();
+      // A video open now was started from the old list and still saves under its old keys.
+      if (isPlaying()) whenNotPlaying(remap);
       // Channels matched to the guide by name are listed by key too.
       const epg = sourceEpgs.get(source.id);
       if (epg) {
@@ -311,10 +306,7 @@ export async function refreshSource(source: Source): Promise<boolean> {
     }
     combine();
     // The worker holds what it downloaded; with kept sections it needs the whole.
-    // A first load with a section missing is not saved: the next launch asks for all of it again,
-    // instead of showing "no movies" from then on without a word.
-    if (failed.length && !current) refreshEpgSoon(source);
-    else persist('library', source.id, failed.length ? sourceLibs.get(source.id) : undefined).then(() => refreshEpgSoon(source));
+    persist('library', source.id, failed.length ? sourceLibs.get(source.id) : undefined).then(() => refreshEpgSoon(source));
     return true;
   } catch (e) {
     done();
@@ -1148,10 +1140,15 @@ function scheduleSnapshot(): void {
     // Not over a video: it scans the library, and the remote would not answer meanwhile.
     if (snapshotWaiting) return;
     snapshotWaiting = true;
-    whenNotPlaying(() => {
+    const save = () => {
+      if (!snapshotWaiting) return;
       snapshotWaiting = false;
+      clearTimeout(late);
       saveSnapshot().catch((e) => console.warn('home snapshot failed', e));
-    });
+    };
+    // A TV switched off during a long video would never save it: two minutes in, it does.
+    const late = setTimeout(save, 120000);
+    whenNotPlaying(save);
   }, 8000);
 }
 

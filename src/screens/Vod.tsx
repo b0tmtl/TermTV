@@ -68,7 +68,7 @@ export function VodScreen({ kind, categoryId }: { kind: 'movie' | 'series'; cate
     if (cat.id === ALL) return allBrowseItems(kind);
     const v = views.find((x) => x.id === cat.id);
     return v ? itemsInView(v) : [];
-  }, [cat && cat.id, data.categories[kind].itemSort, data.favorites, unlocked, libraryState.get().version]);
+  }, [cat && cat.id, data.categories[kind].itemSort, data.favorites, data.history.length, unlocked, libraryState.get().version]);
 
   // Coming back must find the same category, even when others appeared above it.
   useEffect(() => {

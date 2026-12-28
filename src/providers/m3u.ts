@@ -170,8 +170,8 @@ export class M3UCollector {
 
   /**
    * Playlists carry no ids. The name makes one that survives a reordered playlist or a new address,
-   * so favorites and resume points stay on their title. Several entries with one name: `more` (the
-   * address) tells the next ones apart.
+   * so favorites and resume points stay on their title. Several entries with one name: `more` (their
+   * group; addresses can change at every download) tells the next ones apart.
    */
   private id(prefix: string, name: string, more: string): string {
     const base = nameId(prefix, name);
@@ -192,7 +192,8 @@ export class M3UCollector {
         const cat = this.category('series', e.group || 'Series');
         let s = this.seriesByName.get(cat.key + '|' + ep.series.toLowerCase());
         if (!s) {
-          const pid = this.id('s', ep.series, cat.key);
+          // Two series of one name: the group tells them apart, wherever it stands in the file.
+          const pid = this.id('s', ep.series, e.group || 'Series');
           s = {
             key: itemKey(this.sourceId, 'series', pid), sourceId: this.sourceId, kind: 'series', providerId: pid,
             name: ep.series, categoryKey: cat.key, order: this.lib.series.length, image: logo,
@@ -212,7 +213,7 @@ export class M3UCollector {
     }
     if (kind === 'movie' || kind === 'episode') {
       const cat = this.category('movie', e.group || 'Movies');
-      const pid = this.id('m', e.name, e.url);
+      const pid = this.id('m', e.name, e.group || '');
       const ym = /\((\d{4})\)\s*$/.exec(e.name);
       this.lib.movies.push({
         key: itemKey(this.sourceId, 'movie', pid), sourceId: this.sourceId, kind: 'movie', providerId: pid,
@@ -221,7 +222,7 @@ export class M3UCollector {
       return;
     }
     const cat = this.category('live', e.group || 'Uncategorized');
-    const pid = this.id('l', e.name, e.url);
+    const pid = this.id('l', e.name, e.group || '');
     const h = this.header;
     const type = e.attrs['catchup'] || e.attrs['catchup-type'] || (h && h.catchup);
     const source = e.attrs['catchup-source'] || (h && h.catchupSource);

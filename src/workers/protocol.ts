@@ -21,6 +21,8 @@ export interface SourceLibrary {
   fingerprint?: string;
   /** Sections the server didn't answer for; the app keeps the ones it has. Never saved. */
   failed?: MediaKind[];
+  /** Sections that have never loaded. Saved: the next launch asks for them again. */
+  incomplete?: MediaKind[];
 }
 
 export interface SourceEpg {

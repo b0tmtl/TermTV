@@ -92,6 +92,42 @@ describe('relinker', () => {
     expect(url(one, relinker('s', a, one)(uk))).toBe('http://h/uk.ts');
   });
 
+  it('keeps them apart when every address changes, as with a provider that renews them', () => {
+    const cnn = (place: string, token: string) => `#EXTINF:-1 group-title="${place}",CNN\nhttp://h/${token}/${place}.ts\n`;
+    const dune = (group: string, token: string) => `#EXTINF:-1 group-title="${group}",Dune (2021)\nhttp://h/movie/${token}/${group}.mkv\n`;
+    const a = lib(cnn('us', 't1'), cnn('uk', 't1'), dune('4K', 't1'), dune('HD', 't1'));
+    const b = lib(ch('New'), cnn('us', 't2'), cnn('uk', 't2'), dune('4K', 't2'), dune('HD', 't2'));
+    const map = relinker('s', a, b);
+    expect(a.live.concat(a.movies as never[]).map((i) => map(i.key))).toEqual(b.live.slice(1).concat(b.movies as never[]).map((i) => i.key));
+    expect(b.live[2].url).toBe('http://h/t2/uk.ts');
+  });
+
+  it('keeps two series of one name apart, with their episodes', () => {
+    const dark = (group: string, n: number) => `#EXTINF:-1 group-title="${group}",Dark S01E0${n}\nhttp://h/series/${group}/${n}.mkv\n`;
+    const a = lib(dark('EN', 1), dark('EN', 2), dark('DE', 1), dark('DE', 2));
+    const [en, de] = a.series.map((x) => x.key);
+    const enEp = a.episodes[en][1].key;
+    const deEp = a.episodes[de][1].key;
+    const check = (now: typeof a) => {
+      const map = relinker('s', a, now);
+      const group = (key: string) => {
+        const s = now.series.find((x) => x.key === key);
+        return s && now.categories.find((c) => c.key === s.categoryKey)!.name;
+      };
+      expect([group(map(en)), group(map(de))]).toEqual(['EN', 'DE']);
+      const url = (seriesKey: string, key: string) => (now.episodes[seriesKey].find((e) => e.key === key) || { url: 'none' }).url;
+      expect(url(map(en), map(enEp))).toBe('http://h/series/EN/2.mkv');
+      expect(url(map(de), map(deEp))).toBe('http://h/series/DE/2.mkv');
+      const d = mapItemKeys({ ...defaultProfileData(), favorites: [de], history: [{ key: de, kind: 'series', episodeKey: deEp, at: 1 }] }, map);
+      const out = d || { favorites: [de], history: [{ key: de, episodeKey: deEp }] };
+      expect(group(out.favorites[0])).toBe('DE');
+      expect(url(out.history[0].key, out.history[0].episodeKey!)).toBe('http://h/series/DE/2.mkv');
+    };
+    // A group of another kind added before them, then the two the other way round.
+    check(lib(`#EXTINF:-1 group-title="Docs",Planet S01E01\nhttp://h/series/docs/1.mkv\n`, dark('EN', 1), dark('EN', 2), dark('DE', 1), dark('DE', 2)));
+    check(lib(dark('DE', 1), dark('DE', 2), dark('EN', 1), dark('EN', 2)));
+  });
+
   it('goes by position only for keys of an older backup', () => {
     const same = lib(ch('CNN'), ch('BBC'), film('Dune'));
     for (const before of [undefined, same]) {

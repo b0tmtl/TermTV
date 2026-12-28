@@ -18,6 +18,8 @@ interface Ref {
   /** Kind + name, the same for the same title in two versions of the playlist. */
   name: string;
   url?: string;
+  /** Episodes: the name of their series. */
+  of?: string;
   /** Position-based id it had before 0.1.25, when it can be told. */
   old?: string;
 }
@@ -27,21 +29,24 @@ type Entry = Channel | Movie | Series | Episode;
 
 const norm = (s: string) => s.trim().toLowerCase();
 
-function ref(kind: Kind, it: Entry, series?: Series): Ref {
+function ref(kind: Kind, it: Entry, series?: Series, first?: Episode): Ref {
   if (kind === 'ep') {
     const e = it as Episode;
-    return { key: e.key, name: `ep|${norm(series!.name)}|${e.season}|${e.episode}`, url: e.url };
+    return { key: e.key, name: `ep|${norm(series!.name)}|${e.season}|${e.episode}`, url: e.url, of: norm(series!.name) };
   }
   const i = it as Channel | Movie | Series;
-  return { key: i.key, name: kind + '|' + norm(i.name), url: (i as Channel).url, old: kind[0] + i.order };
+  // A series has no address of its own: its first episode stands for it.
+  const url = kind === 'series' ? first && 'series|' + first.url : (i as Channel).url;
+  return { key: i.key, name: kind + '|' + norm(i.name), url, old: kind[0] + i.order };
 }
 
-function each(lib: RelinkLibrary, fn: (kind: Kind, it: Entry, series?: Series) => void): void {
+function each(lib: RelinkLibrary, fn: (kind: Kind, it: Entry, series?: Series, first?: Episode) => void): void {
   for (const c of lib.live) fn('live', c);
   for (const m of lib.movies) fn('movie', m);
   for (const s of lib.series) {
-    fn('series', s);
-    for (const e of (lib.episodes && lib.episodes[s.key]) || []) fn('ep', e, s);
+    const eps = (lib.episodes && lib.episodes[s.key]) || [];
+    fn('series', s, undefined, eps[0]);
+    for (const e of eps) fn('ep', e, s);
   }
 }
 
@@ -73,15 +78,19 @@ export function relinker(sourceId: string, before: RelinkLibrary | undefined, no
   let index: { byName: Map<string, Ref>; byUrl: Map<string, Ref>; byOld: Map<string, Ref> } | undefined;
   /** Names that several entries share, in either library: their keys depend on the order. */
   const shared = new Set<string>();
+  /** Series names like that: the keys of their episodes come from the key of the series. */
+  const sharedSeries = new Set<string>();
   let positionalBefore = false;
-  const note = (key: string) => {
-    const base = sharedName(key);
-    if (base) shared.add(base);
+  const note = (kind: Kind, it: Entry) => {
+    const base = sharedName(it.key);
+    if (!base) return;
+    shared.add(base);
+    if (kind === 'series') sharedSeries.add(norm((it as Series).name));
   };
   const stillThere = (key: string) => {
     if (!present) {
       const set = (present = new Set<string>());
-      each(now, (_k, it) => (set.add(it.key), note(it.key)));
+      each(now, (kind, it) => (set.add(it.key), note(kind, it)));
     }
     return present.has(key);
   };
@@ -89,7 +98,7 @@ export function relinker(sourceId: string, before: RelinkLibrary | undefined, no
     if (!before) return undefined;
     if (!previous) {
       const map = (previous = new Map<string, () => Ref>());
-      each(before, (kind, it, series) => (map.set(it.key, () => ref(kind, it, series)), note(it.key)));
+      each(before, (kind, it, series, first) => (map.set(it.key, () => ref(kind, it, series, first)), note(kind, it)));
       const first = before.live[0] || before.movies[0] || before.series[0];
       positionalBefore = !!first && POSITIONAL.test(first.key);
     }
@@ -98,8 +107,8 @@ export function relinker(sourceId: string, before: RelinkLibrary | undefined, no
   };
   const build = () => {
     const ix = { byName: new Map<string, Ref>(), byUrl: new Map<string, Ref>(), byOld: new Map<string, Ref>() };
-    each(now, (kind, it, series) => {
-      const r = ref(kind, it, series);
+    each(now, (kind, it, series, first) => {
+      const r = ref(kind, it, series, first);
       if (!ix.byName.has(r.name)) ix.byName.set(r.name, r);
       if (r.url && !ix.byUrl.has(r.url)) ix.byUrl.set(r.url, r);
       if (r.old) ix.byOld.set(r.old, r);
@@ -119,7 +128,7 @@ export function relinker(sourceId: string, before: RelinkLibrary | undefined, no
     if (!was) return !pos ? key : positionalBefore ? '' : byPosition(key, pos);
     // Same key, and no other entry of that name it could have been swapped with.
     const there = stillThere(key);
-    if (there && !shared.has(sharedName(key) || key)) return key;
+    if (there && !shared.has(sharedName(key) || key) && !(was.of !== undefined && sharedSeries.has(was.of))) return key;
     const ix = index || (index = build());
     const sameUrl = was.url ? ix.byUrl.get(was.url) : undefined;
     if (sameUrl && sameUrl.name === was.name) return sameUrl.key;
